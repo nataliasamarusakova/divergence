@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1795881117414,
+  "updated_ts": 1795881406117,
   "events": [
     {
       "event_id": "EVT_6A64EC932A866F5A",
@@ -2624,6 +2624,88 @@
         "range_high": 0.976,
         "range_low": 0.967,
         "manipulation_depth_atr": 0.8603141585997891,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "VP_452F8D60F1A812B3",
+      "symbol": "PARTI",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "VOLUME_PROFILE_ACCUMULATION",
+      "timestamps": {
+        "detected_at_ts": 1795877999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03435,
+        "hvn_center": 0.03495395833333333,
+        "hvn_bin": 6,
+        "hvn_volume": 46239085.0,
+        "baseline_hvn_volume_projected": 2754749.25,
+        "recent_hvn_volume": 35220088.0,
+        "hvn_growth_ratio": 12.785224644312,
+        "distance_from_hvn_bins": 2.8365949119373868,
+        "price_left_hvn": true,
+        "atr": 0.0006414570463577471,
+        "volume_profile_method": "ohlcv_typical_price_proxy",
+        "engine": "VOLUME_PROFILE_DIVERGENCE",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_3B45051CB12AE579",
+      "symbol": "PARTI",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "EMA_PULLBACK_CONTINUATION",
+      "timestamps": {
+        "pivot_1_ts": 1795877999999,
+        "pivot_2_ts": 1795877999999,
+        "detected_at_ts": 1795877999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03435,
+        "ema_fast": 0.03487272504516717,
+        "ema_slow": 0.03535580367112548,
+        "ema200": 0.03595148089899013,
+        "body_atr": 1.543244413504382,
+        "volume_ratio": 3.045305874435447,
+        "trigger_level": 0.03487272504516717,
+        "requires_retest": true,
+        "engine": "EMA_PULLBACK",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_A0DB1A42750F7A17",
+      "symbol": "PARTI",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDATION_CASCADE_FVG_SHORT",
+      "timestamps": {
+        "pivot_1_ts": 1795870799999,
+        "pivot_2_ts": 1795877999999,
+        "detected_at_ts": 1795877999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03435,
+        "engine": "LIQUIDATION_CASCADE_FVG",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.034385,
+        "fvg_top": 0.0344,
+        "fvg_bottom": 0.03437,
+        "fvg_mid": 0.034385,
+        "fvg_index": 397,
+        "impulse_atr": 1.543244413504382,
+        "impulse_pct": 2.8013582342954293,
+        "volume_ratio": 3.045305874435447,
+        "liq_ratio_24h": 0.006384615384615384,
+        "research_only_24h_liquidation_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
