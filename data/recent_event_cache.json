@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1795940527417,
+  "updated_ts": 1795940837838,
   "events": [
     {
       "event_id": "EVT_E4B797756FAC518F",
@@ -2545,6 +2545,68 @@
         "range_high": 1.185,
         "range_low": 1.166,
         "manipulation_depth_atr": 0.25815190797883575,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_FACC7C633EE61116",
+      "symbol": "ETC",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1795924799999,
+        "pivot_2_ts": 1795939199999,
+        "detected_at_ts": 1795939199999
+      },
+      "event_fact": {
+        "detection_close_price": 5.664,
+        "swept_level": 5.655,
+        "sweep_depth_atr": 0.2736523346750841,
+        "reclaim_displacement_atr": 0.2736523346750571,
+        "rejection_wick_fraction": 0.5806451612903216,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1795935599999,
+        "lookback_bars": 20,
+        "volume_ratio": 1.2865497539531707,
+        "trigger_level": 5.655,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_38AA8627D1DC9DB2",
+      "symbol": "XPL",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "MITIGATION_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1795276799999,
+        "pivot_2_ts": 1795939199999,
+        "detected_at_ts": 1795939199999
+      },
+      "event_fact": {
+        "detection_close_price": 0.04538,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.04546,
+        "zone_high": 0.04644,
+        "zone_low": 0.04531,
+        "origin_ts": 1795276799999,
+        "failure_swing_ts": 1795319999999,
+        "failure_swing_level": 0.04395,
+        "impulse_ts": 1795636799999,
+        "bos_ts": 1795636799999,
+        "structure_level": 0.04644,
+        "structure_pivot_ts": 1795276799999,
+        "displacement_atr": 1.6182284166459793,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
