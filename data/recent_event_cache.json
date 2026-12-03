@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796283726440,
+  "updated_ts": 1796284067088,
   "events": [
     {
       "event_id": "EVT_CD226D831BA751BA",
@@ -8072,6 +8072,67 @@
         "vwap": 0.0739478041400341,
         "vwap_distance_pct": null,
         "engine": "DIVERGENCE",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_994F2EEEA3A1A8D8",
+      "symbol": "BR",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "ORDER_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796255999999,
+        "pivot_2_ts": 1796277599999,
+        "detected_at_ts": 1796277599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.3165,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.3587,
+        "zone_high": 0.3622,
+        "zone_low": 0.3587,
+        "bos_level": 0.3537,
+        "ob_ts": 1796273999999,
+        "displacement_atr": 4.420327764013346,
+        "volume_ratio": 77.33610814483147,
+        "body_fraction": 0.5580808080808084,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_E8FE608F863E130C",
+      "symbol": "BR",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "MITIGATION_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796237999999,
+        "pivot_2_ts": 1796281199999,
+        "detected_at_ts": 1796281199999
+      },
+      "event_fact": {
+        "detection_close_price": 0.3547,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.3578,
+        "zone_high": 0.3581,
+        "zone_low": 0.3555,
+        "origin_ts": 1796237999999,
+        "failure_swing_ts": 1796252399999,
+        "failure_swing_level": 0.3639,
+        "impulse_ts": 1796277599999,
+        "bos_ts": 1796277599999,
+        "structure_level": 0.3555,
+        "structure_pivot_ts": 1796237999999,
+        "displacement_atr": 4.420327764013346,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
