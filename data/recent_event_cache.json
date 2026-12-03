@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796292712607,
+  "updated_ts": 1796293021722,
   "events": [
     {
       "event_id": "EVT_42E9FA73A6A01091",
@@ -6534,6 +6534,93 @@
         "impulse_pct": 11.012861736334404,
         "volume_ratio": 11.064621187611047,
         "liq_ratio_24h": 0.02863235294117647,
+        "research_only_24h_liquidation_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_C9200D9C408B017E",
+      "symbol": "SAND",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1796291999999,
+        "pivot_2_ts": 1796291999999,
+        "detected_at_ts": 1796291999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03149,
+        "donchian_high": 0.03424,
+        "donchian_low": 0.03223,
+        "breakout_atr": 1.3204080312244957,
+        "volume_ratio": 4.804083094291639,
+        "adx": 25.870130016825588,
+        "ema200": 0.033655953885841604,
+        "compressed_recent": true,
+        "bb_width": 0.07401139276326708,
+        "trigger_level": 0.03223,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B5C3D05425C253B0",
+      "symbol": "SAND",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "ORDER_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796281199999,
+        "pivot_2_ts": 1796291999999,
+        "detected_at_ts": 1796291999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03149,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.03247,
+        "zone_high": 0.03294,
+        "zone_low": 0.03247,
+        "bos_level": 0.03223,
+        "ob_ts": 1796288399999,
+        "displacement_atr": 2.3731657858494257,
+        "volume_ratio": 4.804083094291639,
+        "body_fraction": 0.7150537634408612,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_176B7568E9B29FC4",
+      "symbol": "SAND",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDATION_CASCADE_FVG_SHORT",
+      "timestamps": {
+        "pivot_1_ts": 1796281199999,
+        "pivot_2_ts": 1796291999999,
+        "detected_at_ts": 1796291999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03149,
+        "engine": "LIQUIDATION_CASCADE_FVG",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.03344,
+        "fvg_top": 0.03365,
+        "fvg_bottom": 0.03323,
+        "fvg_mid": 0.03344,
+        "fvg_index": 396,
+        "impulse_atr": 2.3731657858494257,
+        "impulse_pct": 4.052407068860465,
+        "volume_ratio": 4.804083094291639,
+        "liq_ratio_24h": 0.017655555555555556,
         "research_only_24h_liquidation_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
