@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796312817787,
+  "updated_ts": 1796313126456,
   "events": [
     {
       "event_id": "EVT_443E6676054AFE5A",
@@ -5180,6 +5180,63 @@
         "displacement_atr": 1.7904148317825874,
         "return_tolerance_pct": 0.2,
         "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_1017B14866D8778F",
+      "symbol": "MORPHO",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1796309999999,
+        "pivot_2_ts": 1796309999999,
+        "detected_at_ts": 1796309999999
+      },
+      "event_fact": {
+        "detection_close_price": 1.6038,
+        "donchian_high": 1.583,
+        "donchian_low": 1.4215,
+        "breakout_atr": 0.5792366100761721,
+        "volume_ratio": 5.47739054409385,
+        "adx": 37.639435580214936,
+        "ema200": 1.5720188300838016,
+        "compressed_recent": true,
+        "bb_width": 0.11729915768648347,
+        "trigger_level": 1.583,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_2970C11687CDE3B2",
+      "symbol": "MORPHO",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796263199999,
+        "pivot_2_ts": 1796309999999,
+        "detected_at_ts": 1796309999999
+      },
+      "event_fact": {
+        "detection_close_price": 1.6038,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 1.4794,
+        "zone_high": 1.4794,
+        "zone_low": 1.4348,
+        "bos_level": 1.566,
+        "ob_ts": 1796302799999,
+        "displacement_atr": 3.0382074115053164,
+        "volume_ratio": 5.47739054409385,
+        "body_fraction": 0.8265151515151505,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
