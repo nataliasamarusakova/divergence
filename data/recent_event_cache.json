@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796305327829,
+  "updated_ts": 1796305622082,
   "events": [
     {
       "event_id": "EVT_CF3003E0DE870AE8",
@@ -6247,6 +6247,64 @@
         "displacement_atr": 2.086892312824798,
         "return_tolerance_pct": 0.2,
         "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_8C653D06D0BE3DB9",
+      "symbol": "PENDLE",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1796291999999,
+        "pivot_2_ts": 1796302799999,
+        "detected_at_ts": 1796302799999
+      },
+      "event_fact": {
+        "detection_close_price": 1.1007,
+        "swept_level": 1.0885,
+        "sweep_depth_atr": 0.8054521308604384,
+        "reclaim_displacement_atr": 0.588414131526789,
+        "rejection_wick_fraction": 0.7625329815303447,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1796299199999,
+        "lookback_bars": 20,
+        "volume_ratio": 3.117431684714759,
+        "trigger_level": 1.0885,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_A51E643A2B234E64",
+      "symbol": "PENDLE",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1796299199999,
+        "pivot_2_ts": 1796299199999,
+        "detected_at_ts": 1796299199999
+      },
+      "event_fact": {
+        "detection_close_price": 1.1085,
+        "donchian_high": 1.2377,
+        "donchian_low": 1.1243,
+        "breakout_atr": 0.46764473100783366,
+        "volume_ratio": 3.658434863574716,
+        "adx": 25.7992822339966,
+        "ema200": 1.4471640158352357,
+        "compressed_recent": true,
+        "bb_width": 0.09978051510361818,
+        "trigger_level": 1.1243,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
