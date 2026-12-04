@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796427109920,
+  "updated_ts": 1796427386339,
   "events": [
     {
       "event_id": "EVT_5A0FD1E79D9D6349",
@@ -5066,6 +5066,60 @@
         "impulse_pct": 10.742857142857142,
         "volume_ratio": 5.156561285129162,
         "liq_ratio_24h": 0.04217241379310345,
+        "research_only_24h_liquidation_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_88AAAA9A83A16695",
+      "symbol": "TRB",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "VOLATILITY_SQUEEZE_RELEASE",
+      "timestamps": {
+        "pivot_1_ts": 1796425199999,
+        "pivot_2_ts": 1796425199999,
+        "detected_at_ts": 1796425199999
+      },
+      "event_fact": {
+        "detection_close_price": 10.903,
+        "bb_width": 1.4190928933652316,
+        "kc_width": 0.9090300669166886,
+        "squeeze_duration_bars": 23,
+        "compression_ratio": 1.5611066619376073,
+        "engine": "VOLATILITY_SQUEEZE",
+        "requires_retest": true,
+        "trigger_level": 11.887884966541657,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_783E540B678C8A2D",
+      "symbol": "TRB",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDATION_CASCADE_FVG_SHORT",
+      "timestamps": {
+        "pivot_1_ts": 1796403599999,
+        "pivot_2_ts": 1796425199999,
+        "detected_at_ts": 1796425199999
+      },
+      "event_fact": {
+        "detection_close_price": 10.903,
+        "engine": "LIQUIDATION_CASCADE_FVG",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 12.422,
+        "fvg_top": 12.425,
+        "fvg_bottom": 12.419,
+        "fvg_mid": 12.422,
+        "fvg_index": 393,
+        "impulse_atr": 3.450817485535611,
+        "impulse_pct": 9.631164525486938,
+        "volume_ratio": 4.917288776413523,
+        "liq_ratio_24h": 0.0344125,
         "research_only_24h_liquidation_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
