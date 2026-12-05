@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796432540370,
+  "updated_ts": 1796432863467,
   "events": [
     {
       "event_id": "EVT_67FE46413DB05266",
@@ -8515,6 +8515,39 @@
         "engine": "VOLATILITY_SQUEEZE",
         "requires_retest": true,
         "trigger_level": 0.08747278007466405,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_F44BA5B8137B3BD7",
+      "symbol": "UAI",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "MITIGATION_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796302799999,
+        "pivot_2_ts": 1796432399999,
+        "detected_at_ts": 1796432399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.02504,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.02582,
+        "zone_high": 0.02585,
+        "zone_low": 0.02446,
+        "origin_ts": 1796302799999,
+        "failure_swing_ts": 1796338799999,
+        "failure_swing_level": 0.02683,
+        "impulse_ts": 1796414399999,
+        "bos_ts": 1796414399999,
+        "structure_level": 0.02446,
+        "structure_pivot_ts": 1796302799999,
+        "displacement_atr": 1.2221511987203848,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
