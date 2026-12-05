@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796457396685,
+  "updated_ts": 1796457718904,
   "events": [
     {
       "event_id": "EVT_F1ADCE6D79766763",
@@ -530,62 +530,6 @@
       }
     },
     {
-      "event_id": "EVT_88774EEDEBA920E1",
-      "symbol": "CKB",
-      "timeframe": "1h",
-      "direction": "LONG",
-      "event_type": "VOLATILITY_SQUEEZE_RELEASE",
-      "timestamps": {
-        "pivot_1_ts": 1796453999999,
-        "pivot_2_ts": 1796453999999,
-        "detected_at_ts": 1796453999999
-      },
-      "event_fact": {
-        "detection_close_price": 0.0010882,
-        "bb_width": 0.000182598377867923,
-        "kc_width": 0.00016899803062362122,
-        "squeeze_duration_bars": 8,
-        "compression_ratio": 1.0804763652813882,
-        "engine": "VOLATILITY_SQUEEZE",
-        "requires_retest": true,
-        "trigger_level": 0.0010397040153118106,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
-    {
-      "event_id": "EVT_47DC773C360DAF6C",
-      "squeeze_family_id": "EVT_47DC773C360DAF6C",
-      "symbol": "CKB",
-      "timeframe": "1h",
-      "direction": "LONG",
-      "event_type": "SHORT_SQUEEZE",
-      "timestamps": {
-        "pivot_1_ts": 1796453999999,
-        "pivot_2_ts": 1796453999999,
-        "detected_at_ts": 1796453999999,
-        "squeeze_family_start_ts": 1796453999999,
-        "squeeze_family_end_ts": 1796453999999
-      },
-      "event_fact": {
-        "detection_close_price": 0.0010882,
-        "spike_move": 7.840000000000017e-05,
-        "spike_atr_mult": 1.2789021078979834,
-        "liq_ratio_24h": 0.010283018867924529,
-        "liq_short24": 54500.0,
-        "liq_long24": 162700.0,
-        "open_interest": 5300000.0,
-        "oi_chg4h_pct": 18.97,
-        "fr_oiw": -0.4736,
-        "ls_accounts": 1.36,
-        "oi_surge": true,
-        "funding_extreme": true,
-        "ls_crowded": false,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
-    {
       "event_id": "EVT_DD7EFA338A4DEA00",
       "symbol": "CKB",
       "timeframe": "1h",
@@ -666,35 +610,6 @@
         "trigger_level": 0.000764,
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
-        "requires_htf_context": true,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
-    {
-      "event_id": "EVT_53E601D4A2EB81A5",
-      "symbol": "EUL",
-      "timeframe": "1h",
-      "direction": "SHORT",
-      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
-      "timestamps": {
-        "pivot_1_ts": 1796450399999,
-        "pivot_2_ts": 1796453999999,
-        "detected_at_ts": 1796453999999
-      },
-      "event_fact": {
-        "detection_close_price": 0.7997,
-        "swept_level": 0.8038,
-        "sweep_depth_atr": 0.2905174697952824,
-        "reclaim_displacement_atr": 0.11793283427333229,
-        "rejection_wick_fraction": 0.38586956521739163,
-        "atr_reference": "previous_bar",
-        "atr_reference_ts": 1796450399999,
-        "lookback_bars": 20,
-        "volume_ratio": 1.9739505026678856,
-        "trigger_level": 0.8038,
-        "requires_retest": true,
-        "engine": "LIQUIDITY_SWEEP",
         "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
