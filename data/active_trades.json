@@ -48,7 +48,7 @@
     "peak_pnl_pct": 6.404598115268128,
     "mae_pct": -3.578626194845706,
     "max_drawdown_pct": -4.281460047962714,
-    "current_pnl_pct": 5.711897229196451,
+    "current_pnl_pct": 5.7327261059007535,
     "score": 100.0,
     "event_type": "LIQUIDITY_SWEEP_RECLAIM",
     "timeframe": "1h",
@@ -289,7 +289,7 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1796532383090,
+    "last_observation_ts": 1796532669259,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
@@ -349,7 +349,7 @@
     "peak_pnl_pct": 6.445246514561134,
     "mae_pct": -3.5882001846888523,
     "max_drawdown_pct": -4.192098921146876,
-    "current_pnl_pct": 5.662289691209258,
+    "current_pnl_pct": 5.667357372913797,
     "score": 75.0,
     "event_type": "LIQUIDITY_SWEEP_RECLAIM",
     "timeframe": "1h",
@@ -590,7 +590,7 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1796532383090,
+    "last_observation_ts": 1796532669259,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
@@ -706,7 +706,7 @@
     "peak_pnl_pct": 6.6773864481214344,
     "mae_pct": -5.588118332555295,
     "max_drawdown_pct": -6.219202240780125,
-    "current_pnl_pct": 5.624427269740823,
+    "current_pnl_pct": 5.966768677490177,
     "score": 80.0,
     "event_type": "LIQUIDITY_SWEEP_RECLAIM",
     "timeframe": "1h",
@@ -947,7 +947,7 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1796532383090,
+    "last_observation_ts": 1796532669259,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
@@ -1006,7 +1006,7 @@
     "peak_pnl_pct": 2.5786163522012533,
     "mae_pct": -4.758909853249476,
     "max_drawdown_pct": -7.337526205450729,
-    "current_pnl_pct": 1.0272536687630944,
+    "current_pnl_pct": 0.9853249475890948,
     "score": 90.0,
     "event_type": "LIQUIDITY_SWEEP_RECLAIM",
     "timeframe": "1h",
@@ -1245,7 +1245,7 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1796532383090,
+    "last_observation_ts": 1796532669259,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
@@ -1270,7 +1270,7 @@
     "adverse_entry_slippage_pct": 0.0,
     "initial_qty": 135.5,
     "initial_notional_usdt": 9.994480000000001,
-    "remaining_qty": 135.5,
+    "remaining_qty": 94.8,
     "entry_ts": 1796531850102,
     "tp_orders": [
       {
@@ -1279,31 +1279,32 @@
         "order_id": "2129435041683038208",
         "price": 0.06627,
         "qty": 94.8
-      },
-      {
-        "leg": "tp1",
-        "status": "already_exists",
-        "order_id": "2129435040542187520",
-        "price": 0.07066,
-        "qty": 40.7
       }
     ],
     "sl_order": {
       "status": "already_exists",
-      "order_id": "2129435037115441152",
-      "stop_price": 0.07892,
-      "qty": 135.5
+      "order_id": "2129438509613277184",
+      "stop_price": 0.07376,
+      "qty": 94.8
     },
-    "hit_legs": [],
-    "be_activated": false,
-    "be_activation_ts": null,
+    "hit_legs": [
+      "tp1"
+    ],
+    "be_activated": true,
+    "be_activation_ts": 1796532669259,
     "be_required": false,
     "be_last_error": null,
-    "sl_order_history": [],
-    "peak_pnl_pct": 1.5319956616052142,
+    "sl_order_history": [
+      {
+        "order_id": "2129435037115441152",
+        "stop_price": 0.07892,
+        "replaced_ts": 1796532669259
+      }
+    ],
+    "peak_pnl_pct": 6.34490238611714,
     "mae_pct": -0.1762472885032419,
-    "max_drawdown_pct": -1.6675704989153943,
-    "current_pnl_pct": 1.328633405639925,
+    "max_drawdown_pct": -3.6198481561822002,
+    "current_pnl_pct": 2.72505422993494,
     "score": 90.0,
     "event_type": "REGULAR_BEARISH_CMF",
     "timeframe": "1h",
@@ -1524,16 +1525,18 @@
     ],
     "tp_mode": "two_tp",
     "effective_weighted_rr": 1.1946863468634674,
-    "tp_filled_qty": {},
+    "tp_filled_qty": {
+      "tp1": 40.7
+    },
     "tp_filled_qty_by_order": {
-      "2129435040542187520": 0.0,
+      "2129435040542187520": 40.7,
       "2129435041683038208": 0.0
     },
     "tp_fill_ledger_schema_version": 1,
     "tp_repair_state": "attempted",
-    "realized_pnl_qty": 0.0,
-    "realized_pnl_weighted_sum": 0.0,
-    "last_tp_exec_price": null,
+    "realized_pnl_qty": 40.7,
+    "realized_pnl_weighted_sum": 227.33731019522844,
+    "last_tp_exec_price": 0.06964,
     "last_close_exec_price": null,
     "realized_pnl_pct": null,
     "realized_rr": null,
@@ -1542,14 +1545,15 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1796532383090,
+    "last_observation_ts": 1796532669259,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
     "close_cleanup_last_error": null,
     "last_exchange_avg_price": 0.07376,
     "current_price_source": "LIVE_TICKER",
-    "current_position_qty": 135.5,
-    "protection_last_updated_ts": 1796532086334
+    "current_position_qty": 94.8,
+    "protection_last_updated_ts": 1796532680055,
+    "last_tp_exec_price_source": "ORDER_AVG_PRICE"
   }
 }
