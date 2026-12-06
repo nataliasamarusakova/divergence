@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796600502379,
+  "updated_ts": 1796600831419,
   "events": [
     {
       "event_id": "EVT_0FD318B9F56FAAC6",
@@ -225,7 +225,11 @@
         "return_tolerance_pct": 0.2,
         "failure_swing_no_sweep": true,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "htf_trend": "DOWN",
+        "htf_ema50": 52507.75083437375,
+        "htf_slope50": -1598.4063263821809,
+        "context_timeframe": "4h"
       }
     },
     {
@@ -253,7 +257,11 @@
         "volume_ratio": 1.265058063124634,
         "body_fraction": 0.7359999999999957,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "htf_trend": "DOWN",
+        "htf_ema50": 65.53584824024962,
+        "htf_slope50": -1.1231189400927235,
+        "context_timeframe": "4h"
       }
     },
     {
@@ -282,7 +290,8 @@
         "engine": "LIQUIDITY_SWEEP",
         "requires_htf_context": true,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "strategy_htf_context_policy": "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
       }
     },
     {
@@ -365,7 +374,8 @@
         "range_low": 0.11861,
         "manipulation_depth_atr": 0.37502957271310067,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "strategy_htf_context_policy": "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
       }
     },
     {
@@ -587,7 +597,8 @@
         "range_low": 0.1263,
         "manipulation_depth_atr": 0.15644083245604848,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "strategy_htf_context_policy": "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
       }
     },
     {
@@ -728,30 +739,6 @@
       }
     },
     {
-      "event_id": "EVT_FB85816FB89A2E66",
-      "symbol": "ESP",
-      "timeframe": "1h",
-      "direction": "SHORT",
-      "event_type": "CRT_BEARISH",
-      "timestamps": {
-        "pivot_1_ts": 1796590799999,
-        "pivot_2_ts": 1796597999999,
-        "detected_at_ts": 1796597999999
-      },
-      "event_fact": {
-        "detection_close_price": 0.09531,
-        "engine": "CRT",
-        "requires_retest": true,
-        "requires_htf_context": true,
-        "trigger_level": 0.09609,
-        "range_high": 0.09609,
-        "range_low": 0.09344,
-        "manipulation_depth_atr": 0.9930419142345955,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
-    {
       "event_id": "EVT_6F647CE8C460053D",
       "symbol": "ICNT",
       "timeframe": "1h",
@@ -777,7 +764,8 @@
         "engine": "LIQUIDITY_SWEEP",
         "requires_htf_context": true,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "strategy_htf_context_policy": "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
       }
     },
     {
@@ -801,7 +789,8 @@
         "range_low": 0.2588,
         "manipulation_depth_atr": 0.16082354502738602,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "strategy_htf_context_policy": "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
       }
     },
     {
@@ -830,7 +819,11 @@
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "htf_trend": "DOWN",
+        "htf_ema50": 0.08619163129455668,
+        "htf_slope50": -0.0023645587079304947,
+        "context_timeframe": "4h"
       }
     },
     {
@@ -854,7 +847,8 @@
         "range_low": 0.02548,
         "manipulation_depth_atr": 0.6502677072002329,
         "market_data_source": "binance",
-        "execution_exchange": "BingX"
+        "execution_exchange": "BingX",
+        "strategy_htf_context_policy": "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
       }
     }
   ]
