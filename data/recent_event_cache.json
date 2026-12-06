@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796547724908,
+  "updated_ts": 1796547990744,
   "events": [
     {
       "event_id": "EVT_6C1C3C10DC4F4A86",
@@ -1373,6 +1373,121 @@
         "range_high": 0.001143,
         "range_low": 0.00112,
         "manipulation_depth_atr": 0.26637902088367665,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_BB55C41E7E8DFE17",
+      "symbol": "PROM",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1796540399999,
+        "pivot_2_ts": 1796540399999,
+        "detected_at_ts": 1796540399999
+      },
+      "event_fact": {
+        "detection_close_price": 4.39,
+        "donchian_high": 4.311,
+        "donchian_low": 3.714,
+        "breakout_atr": 0.6771468104911708,
+        "volume_ratio": 3.329163799205592,
+        "adx": 36.49633919110869,
+        "ema200": 4.238670265341069,
+        "compressed_recent": true,
+        "bb_width": 0.13856656813064236,
+        "trigger_level": 4.311,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B45D5C629122671B",
+      "symbol": "PROM",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1796543999999,
+        "pivot_2_ts": 1796543999999,
+        "detected_at_ts": 1796543999999
+      },
+      "event_fact": {
+        "detection_close_price": 4.491,
+        "donchian_high": 4.408,
+        "donchian_low": 3.793,
+        "breakout_atr": 0.6993016201114142,
+        "volume_ratio": 2.9483961710215043,
+        "adx": 38.42544043780691,
+        "ema200": 4.241181008969517,
+        "compressed_recent": true,
+        "bb_width": 0.17294251163171837,
+        "trigger_level": 4.408,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_92DC0456639F333F",
+      "symbol": "PROM",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1796543999999,
+        "pivot_2_ts": 1796547599999,
+        "detected_at_ts": 1796547599999
+      },
+      "event_fact": {
+        "detection_close_price": 4.476,
+        "swept_level": 4.504,
+        "sweep_depth_atr": 0.4633926398328738,
+        "reclaim_displacement_atr": 0.23590898027854781,
+        "rejection_wick_fraction": 0.4124999999999986,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1796543999999,
+        "lookback_bars": 20,
+        "volume_ratio": 2.312719298078393,
+        "trigger_level": 4.504,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_D5589D7DA2E38083",
+      "symbol": "PROM",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796471999999,
+        "pivot_2_ts": 1796543999999,
+        "detected_at_ts": 1796543999999
+      },
+      "event_fact": {
+        "detection_close_price": 4.491,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 3.966,
+        "zone_high": 3.966,
+        "zone_low": 3.793,
+        "bos_level": 4.166,
+        "ob_ts": 1796486399999,
+        "displacement_atr": 2.0526600879645285,
+        "volume_ratio": 2.737633723798451,
+        "body_fraction": 0.9337474120082815,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
