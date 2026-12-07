@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796647303461,
+  "updated_ts": 1796647597347,
   "events": [
     {
       "event_id": "EVT_6D001CE71CE97DCA",
@@ -2244,6 +2244,58 @@
         "mss_level": 0.453,
         "broken_ts": 1796630399999,
         "bos_ts": 1795060799999,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_FC126D88B2F43E05",
+      "symbol": "SOPH",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "VOLATILITY_SQUEEZE_RELEASE",
+      "timestamps": {
+        "pivot_1_ts": 1796644799999,
+        "pivot_2_ts": 1796644799999,
+        "detected_at_ts": 1796644799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.000715,
+        "bb_width": 8.43087184103971e-05,
+        "kc_width": 6.320764078196115e-05,
+        "squeeze_duration_bars": 3,
+        "compression_ratio": 1.3338374501466599,
+        "engine": "VOLATILITY_SQUEEZE",
+        "requires_retest": true,
+        "trigger_level": 0.0006615538203909806,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B3D7E7BE4C8F7868",
+      "symbol": "SOPH",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796630399999,
+        "pivot_2_ts": 1796644799999,
+        "detected_at_ts": 1796644799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.000715,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.000628,
+        "zone_high": 0.000628,
+        "zone_low": 0.000613,
+        "bos_level": 0.000646,
+        "ob_ts": 1796641199999,
+        "displacement_atr": 4.2688624675456825,
+        "volume_ratio": 52.745230498247025,
+        "body_fraction": 0.6047904191616769,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
