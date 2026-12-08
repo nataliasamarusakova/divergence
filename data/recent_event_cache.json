@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796755607709,
+  "updated_ts": 1796755933534,
   "events": [
     {
       "event_id": "EVT_CAE469A92DB5BC25",
@@ -2369,6 +2369,60 @@
         "displacement_atr": 2.1837601956621344,
         "return_tolerance_pct": 0.2,
         "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B2EE75165BBB9B66",
+      "symbol": "ESPORTS",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "MA_COMPRESSION_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1796752799999,
+        "pivot_2_ts": 1796752799999,
+        "detected_at_ts": 1796752799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.007737,
+        "compression_ratio": 0.2943337762171642,
+        "ma_spread_atr": 0.1603048928423957,
+        "compression_threshold": 0.5446364155098535,
+        "breakout_atr": 0.7303877141129385,
+        "volume_ratio": 7.133041497460746,
+        "requires_retest": true,
+        "trigger_level": 0.007528,
+        "engine": "MA_COMPRESSION",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_53540452C64E4FDC",
+      "symbol": "ESPORTS",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796738399999,
+        "pivot_2_ts": 1796752799999,
+        "detected_at_ts": 1796752799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.007737,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.007192,
+        "zone_high": 0.007192,
+        "zone_low": 0.007027,
+        "bos_level": 0.007463,
+        "ob_ts": 1796749199999,
+        "displacement_atr": 2.1072908689478567,
+        "volume_ratio": 7.133041497460746,
+        "body_fraction": 0.6261682242990655,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
