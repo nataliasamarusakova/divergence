@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796744504868,
+  "updated_ts": 1796744819028,
   "events": [
     {
       "event_id": "EVT_C7F9727248F5189B",
@@ -2605,6 +2605,62 @@
         "displacement_atr": 0.9815699908833541,
         "volume_ratio": 2.6977177181222856,
         "body_fraction": 0.578947368421052,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_0D6728E6113EC198",
+      "symbol": "BIGTIME",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1796698799999,
+        "pivot_2_ts": 1796741999999,
+        "detected_at_ts": 1796741999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.004257,
+        "swept_level": 0.004377,
+        "sweep_depth_atr": 0.2460143676638814,
+        "reclaim_displacement_atr": 1.6400957844258879,
+        "rejection_wick_fraction": 0.6382978723404258,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1796738399999,
+        "lookback_bars": 20,
+        "volume_ratio": 2.253277560616811,
+        "trigger_level": 0.004377,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_3F1F7BCD496E30C3",
+      "symbol": "BIGTIME",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "SFP_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796720399999,
+        "pivot_2_ts": 1796741999999,
+        "detected_at_ts": 1796741999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.004257,
+        "engine": "SFP",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.00436,
+        "swept_level": 0.00436,
+        "sweep_depth_atr": 0.4486505856677546,
+        "volume_ratio": 2.253277560616811,
+        "outside_volume_share": 0.24822695035460662,
+        "outside_volume_share_method": "candle_range_proxy",
+        "body_fraction": 0.3404255319148905,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
