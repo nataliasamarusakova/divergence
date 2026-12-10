@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1796918952351,
+  "updated_ts": 1796919173794,
   "events": [
     {
       "event_id": "EVT_BB5BDE9A220F3194",
@@ -6682,6 +6682,58 @@
         "body_atr": 0.4209268407343223,
         "volume_ratio": 1.1942322472199733,
         "trigger_level": 0.0018979918971750442,
+        "requires_retest": true,
+        "engine": "EMA_PULLBACK",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "VP_E3D78E8CB609CAD1",
+      "symbol": "LDO",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "VOLUME_PROFILE_ACCUMULATION",
+      "timestamps": {
+        "detected_at_ts": 1796918399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.1919,
+        "hvn_center": 0.19393125,
+        "hvn_bin": 8,
+        "hvn_volume": 18547458.0,
+        "baseline_hvn_volume_projected": 2686706.5,
+        "recent_hvn_volume": 7800632.0,
+        "hvn_growth_ratio": 2.9034179952294754,
+        "distance_from_hvn_bins": 2.3550724637681273,
+        "price_left_hvn": true,
+        "atr": 0.002490422754790243,
+        "volume_profile_method": "ohlcv_typical_price_proxy",
+        "engine": "VOLUME_PROFILE_DIVERGENCE",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B0C3DEE36F57937B",
+      "symbol": "LDO",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "EMA_PULLBACK_CONTINUATION",
+      "timestamps": {
+        "pivot_1_ts": 1796918399999,
+        "pivot_2_ts": 1796918399999,
+        "detected_at_ts": 1796918399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.1919,
+        "ema_fast": 0.19309201335189352,
+        "ema_slow": 0.1937109275992738,
+        "ema200": 0.20293499852011843,
+        "body_atr": 0.562064782576121,
+        "volume_ratio": 1.1012117589475876,
+        "trigger_level": 0.19309201335189352,
         "requires_retest": true,
         "engine": "EMA_PULLBACK",
         "requires_htf_context": true,
