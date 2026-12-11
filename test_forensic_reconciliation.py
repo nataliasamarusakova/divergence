@@ -47,7 +47,7 @@ def test_fill_history_supports_bingx_tradeprice_volume_aliases(monkeypatch):
     assert captured["kwargs"]["retryable"] is True
 
 
-def test_official_fill_history_shape_uses_explicit_currency_filter_for_fee_asset(monkeypatch):
+def test_official_fill_history_does_not_infer_fee_asset_from_currency_filter(monkeypatch):
     import event_engine.bingx as bingx
 
     captured = {}
@@ -67,7 +67,7 @@ def test_official_fill_history_shape_uses_explicit_currency_filter_for_fee_asset
     )
     assert result["status"] == "ok"
     assert captured["params"]["currency"] == "USDT"
-    assert result["fills"][0]["fee_asset"] == "USDT"
+    assert result["fills"][0]["fee_asset"] is None
 
     # Without an explicit currency filter, missing fee-asset metadata stays unknown.
     result_unfiltered = bingx.get_fill_history("BTC", 1_699_999_999_000, 1_700_000_001_000)
@@ -221,7 +221,7 @@ def test_successful_recovery_persists_pnl_provenance_and_cost_uncertainty(tmp_pa
 
     recovered = tracker._recover_data_error_trade_closes(now_ms=1_700_000_200_000)
     assert recovered == 1
-    assert query_kwargs and query_kwargs[0].get("currency") == "USDT"
+    assert query_kwargs and "currency" not in query_kwargs[0]
     rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     close = next(row for row in rows if row.get("record_type") == "TRADE_CLOSE")
     assert close["realized_pnl_pct_source"] == "BINGX_FILL_HISTORY_PRICE_WEIGHTED"

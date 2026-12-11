@@ -47,9 +47,10 @@ def test_event_workflow_uses_binance_only_userspace_vpn_transport():
     assert 'BINANCE_HTTP_PROXY: http://127.0.0.1:18080' in workflow
     assert "wireproxy_linux_amd64.tar.gz" in workflow
     assert "e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c" in workflow
-    assert "--configtest" in workflow
-    assert '--proxy "http://127.0.0.1:18080"' in workflow
-    assert "--noproxy \"\"" in workflow
+    helper = Path("scripts/start_wireproxy_failover.sh").read_text(encoding="utf-8")
+    assert "--configtest" in helper
+    assert "--proxy http://127.0.0.1:18080" in helper
+    assert '--noproxy ""' in helper
     assert "Run engine" in workflow
     assert "Stop Binance WireProxy" in workflow
     assert "Binance Futures preflight" not in workflow
@@ -69,8 +70,10 @@ def test_binance_wireproxy_exports_vpn_dir_for_same_step_python():
         Path(".github/workflows/vpn-test.yml"),
     ):
         workflow = rel.read_text(encoding="utf-8")
-        assert 'export VPN_DIR="$(mktemp -d)"' in workflow
-        assert 'echo "VPN_DIR=$VPN_DIR" >> "$GITHUB_ENV"' in workflow
+        helper = Path("scripts/start_wireproxy_failover.sh").read_text(encoding="utf-8")
+        assert "scripts/start_wireproxy_failover.sh" in workflow
+        assert 'VPN_DIR="$(mktemp -d)"' in helper
+        assert 'echo "VPN_DIR=$VPN_DIR" >> "${GITHUB_ENV:-/dev/null}"' in helper
 
 
 def test_vpn_diagnostic_scopes_proxy_to_binance_only():
@@ -2772,9 +2775,15 @@ def test_micro_position_no_longer_blocked_by_three_tp_requirement(monkeypatch):
         "executed_qty": 2.0, "avg_price": 100.0,
     })
 
-    # qty=2 meets minQty but cannot support the historical 3-leg ladder. The market
-    # entry must still be allowed; protection will adapt after the confirmed fill.
-    out = bx.open_market("TEST", "LONG", 100.0, "TR_TEST")
+    # qty=2 meets minQty and can support exactly two legs; the old three-leg
+    # requirement is not part of the production TP contract.
+    preflight = {
+        "status": "ok", "qty": 2.0, "sizing_price": 100.0, "leverage": 2,
+        "quantity_precision": 3, "min_qty": 0.001, "min_notional": 0.0,
+        "tp_quantities": [0.6, 1.4], "effective_weighted_rr": 1.195,
+        "minimum_effective_weighted_rr": 1.195,
+    }
+    out = bx.open_market("TEST", "LONG", 100.0, "TR_TEST", preflight_result=preflight)
     assert out["status"] == "opened"
     assert called["post"] is True
 
@@ -3067,6 +3076,7 @@ def test_execute_new_position_skips_sr_path_when_disabled(monkeypatch):
         "effective_weighted_rr": 1.6625,
     })
     monkeypatch.setattr(ro, "record_action", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {"status": "ok", "qty": 10.0, "sizing_price": 100.0, "leverage": 3, "quantity_precision": 3, "min_qty": 0.001, "contract_metadata": {}})
 
     out = ro.execute_new_position(
         "TEST", "LONG", 100.0,
@@ -3115,13 +3125,18 @@ def test_market_entry_still_respects_exchange_min_qty(monkeypatch):
     monkeypatch.setattr(bx, "LEVERAGE", 3)
     monkeypatch.setattr(bx, "MAX_LEVERAGE", 10)
     monkeypatch.setattr(bx, "_set_leverage", lambda *args, **kwargs: True)
-    monkeypatch.setattr(bx, "_request", lambda *args, **kwargs: {"code": 0, "data": {"order": {"orderId": "O"}}})
+    monkeypatch.setattr(bx, "_request", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("preflight must reject before MARKET")))
 
-    # qty=0.03 is below the actual exchange minQty=1.0, so the normal exchange
-    # safety gate must still reject the order. This is not a TP-count rejection.
-    out = bx.open_market("TEST", "LONG", 100.0, "TR_MINQ")
-    assert out["status"] == "error"
-    assert "min_qty" in out["error"]
+    # qty=0.03 is below tradeMinQuantity=1.0, so the two-leg preflight rejects
+    # before MARKET rather than relying on a post-entry exchange error.
+    preflight = bx.preflight_market_entry(
+        "TEST", "LONG",
+        [{"leg": "tp1", "pnl_pct": 4.2, "close_fraction": 0.3},
+         {"leg": "tp2", "pnl_pct": 10.15, "close_fraction": 0.7}],
+        7.0, min_effective_weighted_rr=1.195, sizing_price=100.0,
+    )
+    assert preflight["status"] == "rejected"
+    assert "tradeMinQuantity" in preflight["error"]
 
 
 def test_contract_disappearance_is_terminalized(monkeypatch):
@@ -3281,8 +3296,9 @@ def test_unpersisted_unknown_entry_quarantine_activates_process_safety_latch(mon
         lambda *_a, **_k: (_ for _ in ()).throw(OSError("primary and fallback storage unavailable")),
     )
     monkeypatch.setattr(ro, "record_action", lambda *_a, **_k: None)
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {"status": "ok", "qty": 10.0, "sizing_price": 100.0, "leverage": 3, "quantity_precision": 3, "min_qty": 0.001, "contract_metadata": {}})
 
-    first = ro.execute_new_position("TEST", "LONG", 100.0, {"event_type": "DIVERGENCE"}, "EVT_UNKNOWN_PERSIST")
+    first = ro.execute_new_position("TEST", "LONG", 100.0, {"event_type": "DIVERGENCE", "risk_pct": 7.0, "signal_price": 100.0, "trigger": {"trigger_price": 100.0}}, "EVT_UNKNOWN_PERSIST")
     assert first["status"] == "OPEN_FAILED"
     assert "could not be persisted" in ro._ENTRY_EXECUTION_SAFETY_LATCH_REASON
 
@@ -3387,6 +3403,7 @@ def test_reconciliation_empty_account_without_local_exposure_is_complete(monkeyp
         "complete": True,
         "positions_received": 0,
         "positions_checked": 0,
+        "positions_snapshot": [],
         "issues": [],
     }
 
@@ -3441,3 +3458,286 @@ def test_pending_open_telegram_retry_skips_cleanup_and_quarantine_sentinels(monk
     assert sent_messages == ["valid-open-message"]
     assert len(action_rows) == 1
     assert action_rows[0]["event_id"] == "EVT_REAL_OPEN"
+
+
+def test_market_entry_2tp_preflight_rejects_quantity_below_two_minimum_legs(monkeypatch):
+    import event_engine.bingx as bx
+    monkeypatch.setattr(bx, "CACHE", {"ts": 9_999_999_999, "data": {"INJ-USDT": {
+        "symbol": "INJ-USDT", "quantityPrecision": 3, "tradeMinQuantity": "1.0",
+        "tradeMinUSDT": "0", "maxLongLeverage": 10,
+    }}, "by_display_name": {}})
+    monkeypatch.setattr(bx, "contract_exists", lambda _s: True)
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 10.37)
+    monkeypatch.setattr(bx, "MARGIN_USDT", 2.0)
+    monkeypatch.setattr(bx, "LEVERAGE", 10)
+    monkeypatch.setattr(bx, "MAX_LEVERAGE", 10)
+    monkeypatch.setattr(bx, "REQUIRE_MULTI_TP", True)
+    result = bx.preflight_market_entry(
+        "INJ", "LONG",
+        [{"leg": "tp1", "pnl_pct": 4.2, "close_fraction": 0.3},
+         {"leg": "tp2", "pnl_pct": 10.15, "close_fraction": 0.7}],
+        7.0, min_effective_weighted_rr=1.195,
+    )
+    assert result["status"] == "rejected"
+    assert result["qty"] == pytest.approx(1.928)
+    assert "two_tp_preflight_failed" in result["error"]
+
+
+def test_market_entry_2tp_preflight_returns_contract_metadata_and_two_legs(monkeypatch):
+    import event_engine.bingx as bx
+    monkeypatch.setattr(bx, "CACHE", {"ts": 9_999_999_999, "data": {"BNB-USDT": {
+        "symbol": "BNB-USDT", "quantityPrecision": 3, "tradeMinQuantity": "0.01",
+        "tradeMinUSDT": "0", "size": "1", "currency": "USDT", "maxLongLeverage": 10,
+    }}, "by_display_name": {}})
+    monkeypatch.setattr(bx, "contract_exists", lambda _s: True)
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(bx, "MARGIN_USDT", 2.0)
+    monkeypatch.setattr(bx, "LEVERAGE", 10)
+    monkeypatch.setattr(bx, "MAX_LEVERAGE", 10)
+    monkeypatch.setattr(bx, "REQUIRE_MULTI_TP", True)
+    result = bx.preflight_market_entry(
+        "BNB", "LONG",
+        [{"leg": "tp1", "pnl_pct": 4.2, "close_fraction": 0.3},
+         {"leg": "tp2", "pnl_pct": 10.15, "close_fraction": 0.7}],
+        7.0, min_effective_weighted_rr=1.195,
+    )
+    assert result["status"] == "ok"
+    assert len(result["tp_quantities"]) == 2
+    assert result["contract_metadata"] == {
+        "quantityPrecision": 3, "tradeMinQuantity": "0.01", "size": "1", "tradeMinUSDT": "0",
+    }
+
+
+@pytest.mark.parametrize(
+    "hit_legs,live_tp_ids,be_activated",
+    [(["tp1"], ["TP2"], False), (["tp1", "tp2"], [], True)],
+)
+def test_resolve_entry_order_pending_links_existing_recon_position_without_duplicate(
+    monkeypatch, tmp_path, hit_legs, live_tp_ids, be_activated,
+):
+    import json
+    import event_engine.tracker as tracker
+    import event_engine.bingx as bingx
+
+    active_path = tmp_path / "active_trades.json"
+    journal_path = tmp_path / "trades.jsonl"
+    monkeypatch.setattr(tracker, "ACTIVE_TRADES_PATH", active_path)
+    monkeypatch.setattr(tracker, "TRADES_PATH", journal_path)
+    monkeypatch.setattr(bingx, "API_KEY", "test-key")
+    monkeypatch.setattr(bingx, "SECRET_KEY", "test-secret")
+    pending_id = "ENTRY_ORDER_PENDING_TEST"
+    recon_id = "RECON_BNB-USDT_SHORT_TEST"
+    active = {
+        pending_id: {
+            "event_id": pending_id, "symbol": "BNB-USDT", "direction": "SHORT",
+            "entry_order_resolution_pending": True, "entry_order_id": "OID-ENTRY",
+            "entry_client_order_id": "CLIENT-ENTRY", "entry_order_resolution_source_event_id": "EVT-SOURCE",
+            "entry_order_status": "UNKNOWN", "closed": False, "remaining_qty": 0.0,
+        },
+        recon_id: {
+            "event_id": recon_id, "symbol": "BNB-USDT", "direction": "SHORT",
+            "event_type": "RECONCILED_POSITION", "closed": False,
+            "entry_price": 446.8, "remaining_qty": 0.02, "initial_qty": 0.02,
+            "sl_order": {"order_id": "SL"},
+            "tp_orders": [{"order_id": "TP1"}, {"order_id": "TP2"}],
+            "hit_legs": hit_legs, "be_activated": be_activated,
+        },
+    }
+    tracker._save_active_trades(active)
+    source_attempt = {
+        "record_type": "EXECUTION_ATTEMPT", "event_id": "EVT-SOURCE",
+        "result": {"open_result": {"response": {"data": {"order": {
+            "status": "FILLED", "executedQty": "0.02", "avgPrice": "446.8",
+        }}}}},
+    }
+    recon_open = {
+        "record_type": "TRADE_OPEN", "event_id": recon_id, "symbol": "BNB", "direction": "SHORT",
+        "execution": {"actual_qty": 0.02, "actual_entry_price": 446.8},
+    }
+    journal_path.write_text(json.dumps(source_attempt) + "\n" + json.dumps(recon_open) + "\n", encoding="utf-8")
+    monkeypatch.setattr(tracker, "get_order", lambda *_a, **_k: {"status": "absent", "code": 109421})
+    monkeypatch.setattr(tracker, "get_order_by_client_order_id", lambda *_a, **_k: {"status": "absent", "code": 109421})
+    monkeypatch.setattr(tracker, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": 0.02, "avgPrice": 446.8,
+    })
+    monkeypatch.setattr(tracker, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [{"orderId": "SL"}],
+        "tp_orders": [{"orderId": item} for item in live_tp_ids],
+    })
+    result = tracker.resolve_entry_order_pending()
+    saved = tracker._load_active_trades()[pending_id]
+    assert result == {"checked": 1, "resolved": 1, "retained": 0}
+    assert saved["entry_order_resolution_pending"] is False
+    assert saved["resolved_recon_event_id"] == recon_id
+    assert saved["closed"] is True
+
+
+def test_reconciliation_reuses_supplied_post_tracker_position_snapshot(monkeypatch):
+    import run_once as ro
+    monkeypatch.setattr(ro, "get_positions", lambda **_k: pytest.fail("must reuse the supplied cycle snapshot"))
+    monkeypatch.setattr(ro, "_load_active_trades", lambda: {})
+    snapshot = [{"symbol": "BTC-USDT", "positionSide": "LONG", "positionAmt": "0.01", "avgPrice": "100"}]
+    result = ro.reconcile_all_open_positions(positions_snapshot=snapshot)
+    assert result["positions_snapshot"] == snapshot
+    assert result["positions_received"] == 1
+
+
+def test_execute_new_position_strict_mode_runs_tp_preflight_before_market(monkeypatch):
+    import run_once as ro
+    calls = {}
+    monkeypatch.setattr(ro, "REQUIRE_MULTI_TP", True)
+    monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *_a, **_k: None)
+    monkeypatch.setattr(ro, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
+    monkeypatch.setattr(ro, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {
+        "status": "ok", "qty": 1.0, "sizing_price": 100.0, "leverage": 10,
+        "quantity_precision": 3, "min_qty": 0.001, "min_notional": 0.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+    })
+    def fake_open(*args, **kwargs):
+        calls["open_kwargs"] = kwargs
+        return {"status": "opened", "order_id": "ENTRY-STRICT", "order_reference_price": 100.0,
+                "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+                "tp_preflight": kwargs.get("preflight_result")}
+    monkeypatch.setattr(ro, "open_market", fake_open)
+    monkeypatch.setattr(ro, "wait_for_position_fill_directional", lambda **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0, "entryPrice": 100.0,
+    })
+    def fake_protection(**kwargs):
+        calls["protection_kwargs"] = kwargs
+        return {"status": "PROTECTED", "tp_mode": "two_tp",
+                "effective_tp_levels": [{"leg": "tp1", "qty": 0.3}, {"leg": "tp2", "qty": 0.7}],
+                "effective_weighted_rr": 1.195, "sl_result": {"status": "created"}, "tp_orders": [{}, {}]}
+    monkeypatch.setattr(ro, "install_protection", fake_protection)
+    monkeypatch.setattr(ro, "record_action", lambda *_a, **_k: None)
+    result = ro.execute_new_position(
+        "TEST", "LONG", 100.0,
+        {"risk_pct": 7.0, "planned_weighted_rr": 1.195, "signal_price": 100.0, "event_type": "DIVERGENCE"},
+        "EVT_STRICT_TP_PREFLIGHT", pre_entry_position_absent=True,
+    )
+    assert result["status"] == "opened_protected"
+    assert calls["open_kwargs"]["pre_entry_position_absent"] is True
+    assert calls["open_kwargs"]["preflight_result"]["status"] == "ok"
+    assert calls["protection_kwargs"]["require_two_tp"] is True
+
+
+def test_execute_new_position_postfill_single_tp_downgrade_triggers_rollback(monkeypatch):
+    import run_once as ro
+    rollback_calls = []
+    monkeypatch.setattr(ro, "REQUIRE_MULTI_TP", True)
+    monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *_a, **_k: None)
+    monkeypatch.setattr(ro, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
+    monkeypatch.setattr(ro, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {
+        "status": "ok", "qty": 1.0, "sizing_price": 100.0, "leverage": 10,
+        "quantity_precision": 3, "min_qty": 0.001, "min_notional": 0.0, "contract_metadata": {},
+    })
+    monkeypatch.setattr(ro, "open_market", lambda *a, **k: {
+        "status": "opened", "order_id": "ENTRY-POSTFILL", "order_reference_price": 100.0,
+    })
+    monkeypatch.setattr(ro, "wait_for_position_fill_directional", lambda **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0, "entryPrice": 100.0,
+    })
+    monkeypatch.setattr(ro, "install_protection", lambda **_k: {
+        "status": "PROTECTED", "tp_mode": "single_tp",
+        "effective_tp_levels": [{"leg": "tp1", "qty": 1.0}],
+        "effective_weighted_rr": 0.60, "sl_result": {"status": "created"}, "tp_orders": [{}],
+    })
+    monkeypatch.setattr(ro, "emergency_close_position", lambda *a, **k: rollback_calls.append(k) or {"status": "closed"})
+    monkeypatch.setattr(ro, "_finalize_rollback_protection_cleanup", lambda *_a, **_k: {"status": "cleaned"})
+    monkeypatch.setattr(ro, "record_action", lambda *_a, **_k: None)
+    result = ro.execute_new_position(
+        "TEST", "LONG", 100.0,
+        {"risk_pct": 7.0, "planned_weighted_rr": 1.195, "signal_price": 100.0, "event_type": "DIVERGENCE"},
+        "EVT_POSTFILL_SINGLE_TP", pre_entry_position_absent=True,
+    )
+    assert rollback_calls
+    assert result.get("entry_failure_status") == "TWO_TP_POST_FILL_GUARD"
+
+
+def test_postfill_two_tp_guard_is_terminal_for_verified_and_unconfirmed_rollbacks():
+    import run_once as ro
+    verified = ro._postfill_setup_terminal_reason(
+        "TWO_TP_POST_FILL_GUARD",
+        {"entry_failure_status": "TWO_TP_POST_FILL_GUARD", "rolled_back": True},
+        0.0,
+    )
+    assert verified == "TWO_TP_POST_FILL_GUARD_ROLLED_BACK"
+    unconfirmed = ro._postfill_setup_terminal_reason(
+        "opened_protection_check_required",
+        {"entry_failure_status": "TWO_TP_POST_FILL_GUARD", "rolled_back": False,
+         "rollback_state_unknown": True},
+        1.0,
+    )
+    assert unconfirmed == "TWO_TP_POST_FILL_GUARD_UNCONFIRMED"
+
+
+def test_two_tp_preflight_accepts_1167_rr_when_floor_is_105(monkeypatch):
+    import event_engine.bingx as bx
+    monkeypatch.setattr(bx, "CACHE", {"ts": 9_999_999_999, "data": {"BNB-USDT": {
+        "symbol": "BNB-USDT", "quantityPrecision": 3, "tradeMinQuantity": "0.01",
+        "tradeMinUSDT": "0", "maxLongLeverage": 10,
+    }}, "by_display_name": {}})
+    monkeypatch.setattr(bx, "contract_exists", lambda _s: True)
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(bx, "MARGIN_USDT", 2.0)
+    monkeypatch.setattr(bx, "LEVERAGE", 10)
+    monkeypatch.setattr(bx, "MAX_LEVERAGE", 10)
+    monkeypatch.setattr(bx, "REQUIRE_MULTI_TP", True)
+    result = bx.preflight_market_entry(
+        "BNB", "LONG",
+        [{"leg": "tp1", "pnl_pct": 4.2, "close_fraction": 1/3},
+         {"leg": "tp2", "pnl_pct": 10.15, "close_fraction": 2/3}],
+        7.0, min_effective_weighted_rr=1.05,
+    )
+    assert result["status"] == "ok"
+    assert result["effective_weighted_rr"] == pytest.approx(1.16525, rel=1e-4)
+
+
+def test_conftest_resets_multi_tp_gate_but_strict_open_market_test_opts_in(monkeypatch):
+    import event_engine.bingx as bx
+    import run_once as ro
+    assert bx.REQUIRE_MULTI_TP is False
+    assert ro.REQUIRE_MULTI_TP is False
+    monkeypatch.setattr(bx, "REQUIRE_MULTI_TP", True)
+    monkeypatch.setattr(bx, "_request", lambda *_a, **_k: pytest.fail("must reject before exchange"))
+    out = bx.open_market("TEST", "LONG", 100.0, "STRICT-GATE-TEST")
+    assert out["error"] == "required_two_tp_preflight_missing_or_invalid"
+
+
+def test_resolve_entry_order_pending_retires_confirmed_terminal_zero_fill(monkeypatch, tmp_path):
+    import json
+    import event_engine.tracker as tracker
+    import event_engine.bingx as bingx
+    active_path, journal_path = tmp_path / "active.json", tmp_path / "trades.jsonl"
+    monkeypatch.setattr(tracker, "ACTIVE_TRADES_PATH", active_path)
+    monkeypatch.setattr(tracker, "TRADES_PATH", journal_path)
+    monkeypatch.setattr(bingx, "API_KEY", "test-key")
+    monkeypatch.setattr(bingx, "SECRET_KEY", "test-secret")
+    pending_id = "ENTRY_ORDER_PENDING_ZERO_FILL"
+    tracker._save_active_trades({pending_id: {
+        "event_id": pending_id, "symbol": "BTC-USDT", "direction": "LONG",
+        "entry_order_resolution_pending": True, "entry_order_id": "OID-ZERO",
+        "entry_client_order_id": "CID-ZERO", "entry_order_resolution_source_event_id": "EVT-ZERO",
+        "entry_order_status": "UNKNOWN", "closed": False, "remaining_qty": 0.0,
+    }})
+    attempt = {"record_type": "EXECUTION_ATTEMPT", "event_id": "EVT-ZERO",
+               "result": {"open_result": {"response": {"data": {"order": {
+                   "status": "CANCELED", "executedQty": "0",
+               }}}}}}
+    journal_path.write_text(json.dumps(attempt) + "\n", encoding="utf-8")
+    monkeypatch.setattr(tracker, "get_order", lambda *_a, **_k: {"status": "absent", "code": 109421})
+    monkeypatch.setattr(tracker, "get_order_by_client_order_id", lambda *_a, **_k: {"status": "absent", "code": 109421})
+    reads = []
+    def no_position(*_a, **_k):
+        reads.append(1)
+        return {"status": "not_found"}
+    monkeypatch.setattr(tracker, "get_position_directional", no_position)
+    result = tracker.resolve_entry_order_pending()
+    saved = tracker._load_active_trades()[pending_id]
+    assert result == {"checked": 1, "resolved": 1, "retained": 0}
+    assert len(reads) == 2
+    assert saved["entry_order_resolution_state"] == "RESOLVED_TERMINAL_ZERO_FILL"
+    assert saved["entry_order_resolution_pending"] is False

@@ -56,6 +56,9 @@ from event_engine.bingx import (
     get_position_directional,
     get_order,
     _current_close_price,
+    preflight_market_entry,
+    REQUIRE_MULTI_TP,
+    MIN_EFFECTIVE_WEIGHTED_RR,
     _audit_exact_single_sl,
 )
 from event_engine.signals import (
@@ -2403,15 +2406,24 @@ def _rollback_terminal_reason(status: Any) -> str | None:
 
 
 def _postfill_setup_terminal_reason(status: Any, execution_result: dict[str, Any], actual_qty: float) -> str | None:
-    """Terminalize only a protection-setup failure whose rollback is verified flat."""
-    if str(status or "") != "PROTECTION_SETUP_INVALID" or not isinstance(execution_result, dict):
+    """Terminalize post-fill guard outcomes so one signal cannot loop forever."""
+    if not isinstance(execution_result, dict):
         return None
+    failure_status = str(execution_result.get("entry_failure_status") or status or "")
     try:
         qty = abs(float(actual_qty))
     except (TypeError, ValueError, OverflowError):
-        return None
-    if math.isfinite(qty) and qty <= 1e-12 and execution_result.get("rolled_back") is True:
-        return "PROTECTION_SETUP_INVALID_ROLLED_BACK"
+        qty = float("nan")
+    flat = math.isfinite(qty) and qty <= 1e-12 and execution_result.get("rolled_back") is True
+    if failure_status == "PROTECTION_SETUP_INVALID":
+        return "PROTECTION_SETUP_INVALID_ROLLED_BACK" if flat else None
+    if failure_status == "TWO_TP_POST_FILL_GUARD":
+        if flat:
+            return "TWO_TP_POST_FILL_GUARD_ROLLED_BACK"
+        # An unconfirmed rollback is terminal too: its durable position/cleanup
+        # quarantine prevents a duplicate MARKET entry while reconciliation owns it.
+        if execution_result.get("rollback_state_unknown") is True or execution_result.get("rolled_back") is not True:
+            return "TWO_TP_POST_FILL_GUARD_UNCONFIRMED"
     return None
 
 
@@ -3510,6 +3522,8 @@ def install_protection(
     sl_pct: float,
     tp_levels: list,
     trade_id: str,
+    *,
+    require_two_tp: bool = False,
 ) -> dict:
     try:
         avg_price = float(position.get("avgPrice", 0) or position.get("entryPrice", 0) or 0)
@@ -3529,6 +3543,7 @@ def install_protection(
             stop_loss_pct=sl_pct,
             tp_levels=tp_levels,
             trade_id=trade_id,
+            require_two_tp=require_two_tp,
         )
     except Exception as exc:
         return {"status": "PROTECTION_EXCEPTION", "error": str(exc)}
@@ -4039,7 +4054,7 @@ def _stable_live_protection_audit(
     return {"status": "unknown", "reason": "protection_audit_not_stable"}
 
 
-def reconcile_all_open_positions() -> dict[str, Any]:
+def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -> dict[str, Any]:
     """Reconcile every exchange position and report whether entry is safe.
 
     A successful position snapshot alone is not enough: every live position's
@@ -4050,6 +4065,7 @@ def reconcile_all_open_positions() -> dict[str, Any]:
     reconciliation_issues: list[dict[str, Any]] = []
     positions_received = 0
     positions_checked = 0
+    positions: list[dict] = []
 
     def mark_issue(kind: str, reason: str, *, symbol: str = "", direction: str = "") -> None:
         reconciliation_issues.append({
@@ -4074,6 +4090,7 @@ def reconcile_all_open_positions() -> dict[str, Any]:
             "complete": status == "complete",
             "positions_received": positions_received,
             "positions_checked": positions_checked,
+            "positions_snapshot": list(positions) if isinstance(positions, list) else None,
             "issues": list(reconciliation_issues),
         }
 
@@ -4099,7 +4116,10 @@ def reconcile_all_open_positions() -> dict[str, Any]:
         recon_budget,
     )
     try:
-        positions = get_positions(timeout_sec=recon_timeout, retryable=False)
+        if isinstance(positions_snapshot, list):
+            positions = list(positions_snapshot)
+        else:
+            positions = get_positions(timeout_sec=recon_timeout, retryable=False)
     except Exception as exc:
         mark_issue("unknown", f"positions_snapshot_failed:{type(exc).__name__}:{exc}")
         log.error("[RECONCILIATION] Failed to fetch positions: %s", exc)
@@ -5252,7 +5272,7 @@ def _handle_rollback_followup(
     return "opened_protection_check_required", result_position, result_protection
 
 
-def execute_new_position(symbol: str, direction: str, price: float, setup: dict, event_id: str) -> dict:
+def execute_new_position(symbol: str, direction: str, price: float, setup: dict, event_id: str, *, pre_entry_position_absent: bool = False) -> dict:
     global _ENTRY_EXECUTION_SAFETY_LATCH_REASON
     direction = str(direction).upper()
     trade_id = event_id.replace("EVT_", "")
@@ -5716,9 +5736,61 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             "trigger_freshness_limit_min": MAX_TRIGGER_TO_ORDER_DELAY_MIN,
         }
 
+    tp_preflight: dict[str, Any] | None = None
+    if REQUIRE_MULTI_TP:
+        preflight_setup = dict(setup)
+        risk_pct_preflight = _safe_float(preflight_setup.get("risk_pct"), 0.0)
+        if live_reference <= 0 or risk_pct_preflight <= 0:
+            return {"status": "TP_PREFLIGHT_REJECTED", "mode": EXECUTION_MODE, "order_id": None,
+                    "error": "invalid_live_reference_or_risk_for_two_tp_preflight"}
+        preflight_setup["entry_reference"] = float(live_reference)
+        preflight_setup["invalidation_price"] = (
+            live_reference * (1.0 - risk_pct_preflight / 100.0) if direction == "LONG"
+            else live_reference * (1.0 + risk_pct_preflight / 100.0)
+        )
+        try:
+            preflight_sl_pct, preflight_tp_levels = build_tp_levels(
+                preflight_setup, direction, event_type=str(setup.get("event_type") or ""),
+            )
+            tp_preflight = preflight_market_entry(
+                symbol, direction, preflight_tp_levels, preflight_sl_pct,
+                min_effective_weighted_rr=MIN_EFFECTIVE_WEIGHTED_RR,
+                sizing_price=float(live_reference),
+            )
+        except Exception as exc:
+            tp_preflight = {"status": "rejected", "error": f"preflight_exception:{type(exc).__name__}:{exc}"}
+        if not isinstance(tp_preflight, dict) or tp_preflight.get("status") != "ok":
+            record_action({
+                "record_type": "TP_PREFLIGHT", "event_id": event_id, "symbol": to_bx_symbol(symbol),
+                "direction": direction, "require_multi_tp": True,
+                "preflight": tp_preflight, "ts": int(time.time() * 1000),
+            })
+            return {"status": "TP_PREFLIGHT_REJECTED", "mode": EXECUTION_MODE, "order_id": None,
+                    "error": str((tp_preflight or {}).get("error") or "two_tp_preflight_failed"),
+                    "tp_preflight": tp_preflight}
+        record_action({
+            "record_type": "TP_PREFLIGHT", "event_id": event_id, "symbol": to_bx_symbol(symbol),
+            "direction": direction, "require_multi_tp": True,
+            "preflight": tp_preflight, "ts": int(time.time() * 1000),
+        })
+
     log.info("[EXECUTION] Opening market position after all pre-order gates: %s %s at ref price %.8g...", direction, symbol, live_reference)
     try:
-        opened = open_market(symbol, direction, price, trade_id)
+        if tp_preflight is not None:
+            opened = open_market(
+                symbol, direction, price, trade_id,
+                pre_entry_position_absent=pre_entry_position_absent,
+                preflight_result=tp_preflight,
+            )
+        elif pre_entry_position_absent:
+            opened = open_market(
+                symbol, direction, price, trade_id,
+                pre_entry_position_absent=True,
+            )
+        else:
+            # Preserve the legacy isolated helper interface when strict mode is
+            # disabled; production workflow always enables the preflight above.
+            opened = open_market(symbol, direction, price, trade_id)
     except Exception as exc:
         return {"status": "OPEN_EXCEPTION", "mode": EXECUTION_MODE, "order_id": None, "error": str(exc)}
 
@@ -5909,6 +5981,8 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
 
     try:
         setup_for_fill = dict(setup)
+        setup_for_fill["contract_metadata"] = opened.get("contract_metadata") or (opened.get("tp_preflight") or {}).get("contract_metadata")
+        setup_for_fill["tp_preflight"] = opened.get("tp_preflight")
         setup_for_fill["entry_reference"] = actual_avg_price
         setup_for_fill["signal_price"] = float(price)
         setup_for_fill["pre_order_reference_price"] = pre_order_price if pre_order_price > 0 else None
@@ -6005,6 +6079,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         sl_pct=sl_pct,
         tp_levels=tp_levels,
         trade_id=trade_id,
+        require_two_tp=REQUIRE_MULTI_TP,
     )
 
     if protection.get("effective_tp_levels"):
@@ -6014,6 +6089,35 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         setup_for_fill["effective_weighted_rr"] = protection["effective_weighted_rr"]
 
     protection_status = str(protection.get("status", "")).upper()
+    if REQUIRE_MULTI_TP:
+        effective_levels = protection.get("effective_tp_levels") if isinstance(protection.get("effective_tp_levels"), list) else []
+        effective_rr = _safe_float(protection.get("effective_weighted_rr"), 0.0)
+        rr_floor = MIN_EFFECTIVE_WEIGHTED_RR
+        two_tp_valid = (
+            protection_status == "PROTECTED"
+            and str(protection.get("tp_mode") or "").lower() == "two_tp"
+            and len(effective_levels) == 2
+            and effective_rr > 0
+            and (rr_floor <= 0 or effective_rr + 0.01 >= rr_floor)
+        )
+        if not two_tp_valid:
+            if protection.get("rolled_back") and isinstance(protection.get("emergency_close"), dict):
+                rollback = protection["emergency_close"]
+            else:
+                # ensure_directional_protection installs/verifies the full-size
+                # SL before TP placement. If the two-leg post-fill invariant
+                # fails, flatten the confirmed fill rather than downgrade to 1 TP.
+                rollback = emergency_close_position(
+                    symbol, direction, actual_qty,
+                    reason_token=f"TWO TP POSTFILL:{trade_id}", require_live_position=True,
+                )
+            rollback_cleanup = _finalize_rollback_protection_cleanup(symbol, direction, event_id, rollback)
+            return _postfill_rollback_outcome(
+                "TWO_TP_POST_FILL_GUARD", rollback, rollback_cleanup,
+                f"two_tp_invariant_failed:status={protection_status},mode={protection.get('tp_mode')},legs={len(effective_levels)},effective_rr={effective_rr},floor={rr_floor}",
+                setup_used=setup_for_fill,
+                extra={"protection": protection, "tp_preflight": tp_preflight},
+            )
     record_action({
         "record_type": "PROTECTION_INSTALL_RESULT",
         "event_id": event_id,
@@ -6170,6 +6274,7 @@ def main() -> None:
 
     _begin_kline_request_cache_cycle()
     reconciliation_state_unknown = False
+    cycle_position_rows: list[dict] | None = None
 
     if EXECUTION_ENABLED:
         try:
@@ -6184,6 +6289,8 @@ def main() -> None:
         try:
             log.info("[RECONCILIATION] Reconciling open positions and protection...")
             reconciliation_result = reconcile_all_open_positions()
+            snapshot_result = reconciliation_result.get("positions_snapshot") if isinstance(reconciliation_result, dict) else None
+            cycle_position_rows = list(snapshot_result) if isinstance(snapshot_result, list) else []
             reconciliation_state_unknown = _reconciliation_blocks_new_entries(reconciliation_result)
             if reconciliation_state_unknown:
                 log.critical(
@@ -6194,6 +6301,7 @@ def main() -> None:
             log.critical("[RECONCILIATION] Active position state is not trustworthy; aborting cycle before scanning entries: %s", exc)
             return
         except Exception as exc:
+            cycle_position_rows = []
             reconciliation_state_unknown = True
             log.critical("[RECONCILIATION] Error; NEW ENTRIES BLOCKED for this cycle: %s", exc, exc_info=True)
 
@@ -6348,7 +6456,7 @@ def main() -> None:
     current_positions: dict[tuple[str, str], dict] = {}
     position_state_unknown = bool(reconciliation_state_unknown)
     try:
-        position_rows = get_positions()
+        position_rows = list(cycle_position_rows) if isinstance(cycle_position_rows, list) else get_positions()
         # If the account snapshot is empty while trusted local lifecycle state
         # still records live exposure, do not interpret it as a flat account.
         local_active = _load_active_trades()
@@ -6366,7 +6474,7 @@ def main() -> None:
                 continue
             if _safe_float(trade.get("remaining_qty"), 0.0) > 1e-12:
                 local_live.append((str(trade.get("symbol") or ""), str(trade.get("direction") or "").upper(), event_id))
-        if not position_rows and local_live:
+        if not position_rows and local_live and cycle_position_rows is None:
             for retry_index, delay in enumerate((0.5, 1.5), start=1):
                 time.sleep(delay)
                 retry_rows = get_positions(close_connection=True)
@@ -7690,7 +7798,7 @@ def main() -> None:
                 execution_attempts_this_cycle += 1
                 attempt_limit = "unlimited" if MAX_TRADES <= 0 else str(MAX_TRADES)
                 log.info("[EXECUTION] Attempt #%d/%s: %s %s (Score: %.0f, Ref: %.8g)...", execution_attempts_this_cycle, attempt_limit, direction, symbol, score, price)
-                execution_result = execute_new_position(symbol=symbol, direction=direction, price=price, setup=setup, event_id=event_id)
+                execution_result = execute_new_position(symbol=symbol, direction=direction, price=price, setup=setup, event_id=event_id, pre_entry_position_absent=bool(bx_symbol and not position_state_unknown and not current_open_positions.get((bx_symbol, direction))))
                 if isinstance(execution_result, dict) and execution_result.get("trigger_age_min") is not None:
                     trigger_age_min = _safe_float(execution_result.get("trigger_age_min"), trigger_age_min)
                 actual_position = execution_result.get("position", {}) if isinstance(execution_result, dict) else {}
@@ -7869,6 +7977,14 @@ def main() -> None:
                             "entry_notional_usdt": execution_result.get("notional_usdt"),
                             "leverage": execution_result.get("leverage"),
                             "planned_risk_usdt": execution_result.get("planned_risk_usdt"),
+                            "contract_metadata": (
+                                ((execution_result.get("open_result") or {}).get("contract_metadata") if isinstance(execution_result.get("open_result"), dict) else None)
+                                or ((execution_result.get("setup_used_for_protection") or {}).get("contract_metadata") if isinstance(execution_result.get("setup_used_for_protection"), dict) else None)
+                                or ((execution_result.get("tp_preflight") or {}).get("contract_metadata") if isinstance(execution_result.get("tp_preflight"), dict) else None)
+                            ),
+                            "tp_preflight": execution_result.get("tp_preflight") or (
+                                (execution_result.get("open_result") or {}).get("tp_preflight") if isinstance(execution_result.get("open_result"), dict) else None
+                            ),
                             "trigger_delay_min": ((setup.get("trigger") or {}).get("trigger_delay_min")),
                             "signal_to_trigger_drift_pct": ((setup.get("trigger") or {}).get("signal_to_trigger_drift_pct")),
                         },

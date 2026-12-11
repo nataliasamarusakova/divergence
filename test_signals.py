@@ -794,7 +794,9 @@ def test_timeframe_bucket_boundaries_and_cache_helpers(tmp_path, monkeypatch):
         "timestamps": {"detected_at_ts": now_ms - 60 * 60_000},
     }
     monkeypatch.setattr(ro, "EVENT_CACHE", tmp_path / "events.json")
+    monkeypatch.setattr(ro, "EVENTS", tmp_path / "events.jsonl")
     monkeypatch.setattr(ro, "ACTIONS", tmp_path / "actions.jsonl")
+    ro.EVENTS.write_text("", encoding="utf-8")
     ro._save_json_atomic(ro.EVENT_CACHE, {"events": [event]})
     assert ro._load_cached_events()[0]["event_id"] == "EVT_CACHE"
 

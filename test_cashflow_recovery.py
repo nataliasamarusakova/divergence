@@ -871,3 +871,69 @@ def test_income_history_does_not_accept_non_2xx_empty_array_as_zero_cashflow(mon
     assert result["complete"] is False
     assert result["records"] == []
     assert result["error"] == "income_history_http_status_error:503"
+
+
+def test_raw_order_commission_fallback_requires_verified_usdt_asset(monkeypatch):
+    from event_engine import tracker
+    monkeypatch.setattr(tracker, "get_contract", lambda _s: {"currency": "USDT"})
+    def fake_order(_symbol, order_id):
+        fee = "-0.01" if order_id == "ENTRY" else "-0.02"
+        return {"status": "ok", "order_id": order_id, "order_status": "FILLED", "executed_qty": 1.0,
+                "raw_order": {"commission": fee}}
+    monkeypatch.setattr(tracker, "get_order", fake_order)
+    total, details, error = tracker._recover_order_commissions("BTC", {"ENTRY", "EXIT"})
+    assert error is None
+    assert total == pytest.approx(-0.03)
+    assert len(details) == 2
+    assert all(x["asset_source"] == "CONTRACT_CURRENCY" for x in details)
+
+    monkeypatch.setattr(tracker, "get_contract", lambda _s: {})
+    total, _details, error = tracker._recover_order_commissions("BTC", {"ENTRY"})
+    assert total is None
+    assert "asset_unverified" in error
+
+
+def test_income_readtimeout_uses_one_bounded_account_wide_fallback(monkeypatch):
+    from event_engine import tracker
+    calls = []
+    def fake_income(symbol, *_args, **_kwargs):
+        calls.append(symbol)
+        if len(calls) == 1:
+            return {"status": "error", "complete": False, "records": [], "error": "income_history_exception:ReadTimeout"}
+        return {"status": "ok", "complete": True, "records": [{"symbol": "BTC-USDT", "asset": "USDT", "amount": "-0.01"}]}
+    monkeypatch.setattr(tracker, "get_income_history", fake_income)
+    monkeypatch.setattr(tracker, "filter_income_history_by_symbol", lambda response, _symbol: {**response, "status": "ok", "complete": True})
+    result = tracker._get_income_history_for_symbol("BTC", 1_700_000_000_000, 1_700_000_001_000)
+    assert result["status"] == "ok"
+    assert calls == ["BTC", None]
+    assert result["fallback_reason"] == "SYMBOL_QUERY_TIMEOUT"
+
+
+def test_fee_only_recovery_abandons_after_40_attempts_but_preserves_fees(tmp_path, monkeypatch):
+    from event_engine import tracker
+    journal, open_ts, close_ts = _journal_fixture(tmp_path)
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    close = rows[1]
+    close["cashflow_recovery"] = {"status": "FEES_RECOVERED_INCOME_PENDING", "attempts": 39, "next_retry_ts": 0}
+    close["fees_usdt"] = -0.10
+    close["fees_usdt_source"] = "BINGX_TERMINAL_RAW_ORDER_COMMISSION_USDT"
+    journal.write_text("".join(json.dumps(row)+"\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(tracker, "TRADES_PATH", journal)
+    monkeypatch.setattr(tracker, "get_fill_history", lambda *_a, **_k: {
+        "status": "ok", "has_more": False, "fills": [{
+            "trade_id": "FEELESS", "order_id": "ENTRY-1", "symbol": "BTC-USDT",
+            "time": open_ts + 1000, "qty": 1.0, "price": 100.0,
+            "fee": -0.01, "fee_asset": None,
+        }],
+    })
+    monkeypatch.setattr(tracker, "_recover_order_commissions", lambda *_a, **_k: (
+        -0.10, [{"order_id": "ENTRY-1", "fee_asset": "USDT"}], None,
+    ))
+    monkeypatch.setattr(tracker, "_get_income_history_for_symbol", lambda *_a, **_k: pytest.fail("must stop at attempt 40"))
+    tracker._recover_trade_cashflows(now_ms=close_ts + 10_000)
+    updated = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    saved = next(row for row in updated if row.get("record_type") == "TRADE_CLOSE")
+    assert saved["fees_usdt"] == pytest.approx(-0.10)
+    assert saved["cashflow_recovery"]["attempts"] == 40
+    assert saved["cashflow_recovery"]["status"] == "ABANDONED_MAX_ATTEMPTS_FEES_ONLY"
+    assert saved["cashflow_recovery"]["next_retry_ts"] is None

@@ -73,6 +73,7 @@ def test_protection_update_does_not_mutate_quarantine_sentinels(tmp_path, monkey
     }
     path.write_text(json.dumps(original), encoding="utf-8")
     monkeypatch.setattr(tracker, "ACTIVE_TRADES_PATH", path)
+    monkeypatch.setattr(tracker, "to_bx_symbol", lambda value: str(value or "").upper())
 
     assert tracker.update_active_trade_protection(
         "BTC-USDT", "LONG", [{"leg": "tp1", "order_id": "TP1"}],

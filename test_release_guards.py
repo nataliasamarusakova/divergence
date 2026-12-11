@@ -31,8 +31,9 @@ def test_clean_release_has_pre_order_drift_retry_budget():
     assert 'MAX_CROSS_EXCHANGE_DRIFT_REJECTIONS: "3"' in _workflow()
     assert 'ENTRY_QUALITY_GATE_ENABLED: "true"' in _workflow()
     assert 'ENTRY_QUALITY_MODE: "shadow"' in _workflow()
-    assert 'REQUIRE_MULTI_TP: "false"' in _workflow()
-    assert 'REJECT_SINGLE_TP: "false"' in _workflow()
+    assert 'BINGX_MARGIN_USDT: "2"' in _workflow()
+    assert 'REQUIRE_MULTI_TP: "true"' in _workflow()
+    assert 'REJECT_SINGLE_TP: "true"' in _workflow()
     assert 'MIN_SETUP_SCORE: "60"' in _workflow()
     assert 'MIN_SHORT_SETUP_SCORE: "70"' in _workflow()
     assert 'MIN_SHORT_SETUP_SCORE", "70"' in Path("run_once.py").read_text(encoding="utf-8")
@@ -234,7 +235,8 @@ def test_release_pins_runner_and_installs_userspace_wireproxy():
     assert "v1.1.3" in workflow
     assert "wireproxy_linux_amd64.tar.gz" in workflow
     assert "e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c" in workflow
-    assert "--configtest" in workflow
+    helper = Path("scripts/start_wireproxy_failover.sh").read_text(encoding="utf-8")
+    assert "--configtest" in helper
     assert "wg-quick up wg0" not in workflow
     assert "wg-quick down wg0" not in workflow
     assert "sudo wg" not in workflow
@@ -262,7 +264,9 @@ def test_release_requires_wireguard_secret_and_country_guard():
     workflow = _workflow()
     assert 'WIREGUARD_CONF: ${{ secrets.WIREGUARD_CONF }}' in workflow
     assert 'VPN_EXPECTED_COUNTRY: NL' in workflow
-    assert 'actual != expected.upper()' in workflow
+    helper = Path('scripts/start_wireproxy_failover.sh').read_text(encoding='utf-8')
+    assert 'country mismatch' in helper
+    assert 'https://api.country.is/' in helper and 'https://ifconfig.co/json' in helper
 
 
 def test_release_has_manual_vpn_test_workflow():
@@ -272,6 +276,9 @@ def test_release_has_manual_vpn_test_workflow():
     assert workflow.exists()
     text = workflow.read_text(encoding='utf-8')
     assert 'workflow_dispatch:' in text
+    assert "uses: actions/checkout@v4" in text
+    assert text.index("uses: actions/checkout@v4") < text.index("scripts/start_wireproxy_failover.sh")
+    assert text.index("uses: actions/checkout@v4") < text.index("scripts/commit_vpn_state.sh")
     assert 'wg-quick up wg0' not in text
     assert 'wg-quick down wg0' not in text
     assert 'Install pinned Binance WireProxy' in text
@@ -583,3 +590,34 @@ def test_release_has_no_spot_data_path_in_trading_or_diagnostic_code():
     )
     assert not [token for token in forbidden if token in source]
     assert 'BINANCE_BASE_URL: "https://fapi.binance.com"' in Path(".github/workflows/pine-sr-diagnostic.yml").read_text(encoding="utf-8")
+
+
+def test_wireproxy_failover_uses_three_slots_and_persists_only_slot_metadata():
+    from pathlib import Path
+    helper = Path("scripts/start_wireproxy_failover.sh").read_text(encoding="utf-8")
+    commit_helper = Path("scripts/commit_vpn_state.sh").read_text(encoding="utf-8")
+    for workflow_name in ("event-engine.yml", "vpn-test.yml", "pine-sr-diagnostic.yml"):
+        workflow = Path(".github/workflows") / workflow_name
+        text = workflow.read_text(encoding="utf-8")
+        for slot in ("WIREGUARD_CONF", "WIREGUARD_CONF1", "WIREGUARD_CONF2"):
+            assert f"{slot}: ${{{{ secrets.{slot} }}}}" in text
+        assert "scripts/start_wireproxy_failover.sh" in text
+        assert "direct egress check skipped (429/unavailable)" in text
+    assert "https://fapi.binance.com/fapi/v1/ping" in helper
+    assert "for attempt in 1 2 3; do" in helper
+    assert "--connect-timeout 2 --max-time 5" in helper
+    assert "--connect-timeout 2 --max-time 4" in helper
+    assert "if switched or not path.exists():" in helper
+    assert "slot unchanged" in helper
+    assert "https://ipinfo.io/json" in helper
+    assert "https://api.country.is/" in helper
+    assert "https://ifconfig.co/json" in helper
+    assert '"active_slot"' in helper and '"last_success_at"' in helper
+    assert '"switch_count"' in helper
+    assert "WGConfig" not in commit_helper
+    assert "endpoint" not in commit_helper.lower()
+    assert "contents: write" in Path(".github/workflows/vpn-test.yml").read_text()
+    event_workflow = Path(".github/workflows/event-engine.yml").read_text(encoding="utf-8")
+    assert "if [ -f data/vpn_state.json ]; then" in event_workflow
+    assert "git add -f -- data/vpn_state.json" in event_workflow
+    assert "contents: write" in Path(".github/workflows/pine-sr-diagnostic.yml").read_text()

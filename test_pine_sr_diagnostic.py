@@ -112,6 +112,13 @@ def test_diagnostic_workflow_displays_to_logs_and_does_not_save_artifacts():
     assert 'AJAY_SR_ENTRY_BUFFER_PCT' not in diagnostic_workflow
     assert 'AJAY_SR_KLINE_LIMIT_1H: "1000"' in engine_workflow
     assert "WIREGUARD_CONF: ${{ secrets.WIREGUARD_CONF }}" in diagnostic_workflow
-    assert "BINANCE_VPN_ENABLED=true" in diagnostic_workflow
-    assert "BINANCE_HTTP_PROXY=http://127.0.0.1:18080" in diagnostic_workflow
+    helper = Path("scripts/start_wireproxy_failover.sh").read_text(encoding="utf-8")
+    assert "BINANCE_VPN_ENABLED=true" in helper
+    assert "BINANCE_HTTP_PROXY=http://127.0.0.1:18080" in helper
+    assert "for attempt in 1 2 3; do" in helper
+    assert "--connect-timeout 2 --max-time 5" in helper
+    assert "--connect-timeout 2 --max-time 4" in helper
+    assert "if switched or not path.exists():" in helper
+    assert "scripts/commit_vpn_state.sh" in diagnostic_workflow
+    assert "uses: actions/checkout@v4" in diagnostic_workflow
     assert "WIREPROXY_SHA256: e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c" in diagnostic_workflow

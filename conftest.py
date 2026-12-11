@@ -97,6 +97,12 @@ def isolate_production_entry_gates(monkeypatch, tmp_path):
     monkeypatch.setattr(ro, "API_KEY", "")
     monkeypatch.setattr(ro, "SECRET_KEY", "")
     monkeypatch.setattr(ro, "EXECUTION_ENABLED", False)
+    monkeypatch.setattr(bingx, "REQUIRE_MULTI_TP", False)
+    monkeypatch.setattr(bingx, "MARGIN_USDT", 1.0)
+    monkeypatch.setattr(ro, "REQUIRE_MULTI_TP", False)
+    monkeypatch.setattr(bingx, "_109500_COOLDOWN_STATE_PATH", tmp_path / "bingx_109500_read_cooldowns.json")
+    monkeypatch.setattr(bingx, "_109500_READ_COOLDOWNS", {})
+    monkeypatch.setattr(bingx, "_109500_COOLDOWNS_LOADED", False)
     # Direct execution-helper tests do not model the complete upstream 15M
     # candidate pipeline unless they explicitly opt in. The dedicated market-
     # boundary freshness tests enable REQUIRE_TRIGGER themselves.

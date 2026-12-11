@@ -288,3 +288,75 @@ def test_request_diagnostics_never_expose_signed_query_string_on_transport_error
     assert "signature=" not in serialized
     assert metadata["http_status"] == 502
     assert metadata["transport_error"] == "ValueError"
+
+
+def test_post_filled_109421_fallback_requires_confirmed_pre_entry_absence(monkeypatch):
+    import event_engine.bingx as bx
+
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
+        "status": "absent", "code": 109421, "error": "order not exist",
+    })
+    monkeypatch.setattr(bx, "get_order_by_client_order_id", lambda *_a, **_k: {
+        "status": "absent", "code": 109421, "error": "order not exist",
+    })
+    position_calls = []
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: (
+        position_calls.append(True) or {
+            "status": "found", "positionAmt": 0.02, "avgPrice": 100.0,
+        }
+    ))
+    monkeypatch.setattr(bx.time, "sleep", lambda *_a: None)
+    post = {"code": 0, "data": {"order": {
+        "status": "FILLED", "executedQty": "0.02", "avgPrice": "100.0",
+    }}}
+    accepted = bx._resolve_submitted_market_entry_order(
+        "BNB", "LONG", order_id="OID-1", client_order_id="CLIENT-1",
+        post_response=post, pre_entry_position_absent=True,
+    )
+    assert accepted["resolution"] == "filled"
+    assert accepted["fill_confirmation_source"] == "POST_FILLED_PLUS_DIRECTIONAL_POSITION"
+    assert len(position_calls) == 1
+
+    position_calls.clear()
+    rejected = bx._resolve_submitted_market_entry_order(
+        "BNB", "LONG", order_id="OID-1", client_order_id="CLIENT-1",
+        post_response=post, pre_entry_position_absent=False,
+    )
+    assert rejected["resolution"] == "unknown"
+    assert position_calls == []
+
+
+def test_open_market_does_not_make_directional_position_read_before_post(monkeypatch):
+    import event_engine.bingx as bx
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda *_a, **_k: {
+        "symbol": "TEST-USDT", "quantityPrecision": 3, "tradeMinQuantity": "0.001",
+        "tradeMinUSDT": "0", "maxLongLeverage": 10,
+    })
+    monkeypatch.setattr(bx, "contract_exists", lambda *_a, **_k: True)
+    monkeypatch.setattr(bx, "has_open_position", lambda *_a, **_k: False)
+    monkeypatch.setattr(bx, "_current_close_price", lambda *_a, **_k: 100.0)
+    monkeypatch.setattr(bx, "_set_leverage", lambda *_a, **_k: True)
+    monkeypatch.setattr(bx, "_request", lambda *_a, **_k: {
+        "code": 0, "data": {"order": {"orderId": "OID-NO-PREPOST-READ", "status": "FILLED", "executedQty": "0.1"}},
+    })
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_id": "OID-NO-PREPOST-READ", "order_status": "FILLED",
+        "executed_qty": 0.1, "avg_price": 100.0,
+    })
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: pytest.fail("directional read must not be required before POST"))
+    monkeypatch.setattr(bx, "get_order_by_client_order_id", lambda *_a, **_k: pytest.fail("client lookup is unnecessary when orderId lookup succeeds"))
+    result = bx.open_market("TEST", "LONG", 100.0, "TRADE-NO-PREPOST")
+    assert result["status"] == "opened"
+    assert abs(result["qty"] - 0.1) < 1e-12
+
+
+def test_open_market_strict_mode_refuses_missing_two_tp_preflight_before_any_request(monkeypatch):
+    import event_engine.bingx as bx
+    monkeypatch.setattr(bx, "REQUIRE_MULTI_TP", True)
+    def unexpected_request(*_a, **_k):
+        raise AssertionError("must reject before exchange request")
+    monkeypatch.setattr(bx, "_request", unexpected_request)
+    result = bx.open_market("TEST", "LONG", 100.0, "TRADE-NO-PREFLIGHT")
+    assert result["status"] == "error"
+    assert result["error"] == "required_two_tp_preflight_missing_or_invalid"

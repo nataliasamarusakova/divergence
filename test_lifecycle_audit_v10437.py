@@ -435,3 +435,31 @@ def test_reappeared_position_does_not_clear_unrelated_pending_state():
     before = {key: dict(value) if isinstance(value, dict) else value for key, value in trade.items()}
     assert _clear_reappeared_exit_fill_pending(trade, 1200) is False
     assert trade == before
+
+
+def test_successful_position_read_clears_position_state_alert_fields(tmp_path, monkeypatch):
+    import event_engine.tracker as tracker
+    event_id = "EVT_POSITION_ALERT_RECOVERED"
+    trade = {
+        "event_id": event_id, "symbol": "BTC-USDT", "direction": "LONG",
+        "entry_price": 100.0, "initial_qty": 1.0, "remaining_qty": 1.0,
+        "entry_ts": 1_700_000_000_000, "tp_orders": [], "sl_order": {},
+        "tp_mode": "two_tp", "hit_legs": [], "be_activated": False,
+        "position_state_alert_pending": True,
+        "position_state_last_error": "temporary_position_read_error",
+    }
+    saved = {}
+    monkeypatch.setattr(tracker, "_recover_data_error_trade_closes", lambda: None)
+    monkeypatch.setattr(tracker, "_recover_trade_cashflows", lambda **_k: 0)
+    monkeypatch.setattr(tracker, "_retry_pending_notifications", lambda: None)
+    monkeypatch.setattr(tracker, "_load_active_trades", lambda: {event_id: dict(trade)})
+    monkeypatch.setattr(tracker, "_save_active_trades", lambda rows: saved.update(rows))
+    monkeypatch.setattr(tracker, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0,
+    })
+    monkeypatch.setattr(tracker, "get_live_price", lambda *_a, **_k: None)
+    monkeypatch.setattr(tracker, "fetch_klines", lambda *_a, **_k: [])
+    tracker.update_active_trades()
+    assert saved[event_id]["position_state_alert_pending"] is False
+    assert "position_state_last_error" not in saved[event_id]
+    assert saved[event_id]["position_state_alert_recovered_ts"] > 0

@@ -320,43 +320,62 @@ def test_binance_does_not_translate_unlisted_historical_spellings(monkeypatch):
         assert client.resolve_symbol(unknown) is None
 
 
-def test_bingx_retries_transient_109500_api_envelope_for_signed_get_only(monkeypatch):
+def test_bingx_109500_uses_endpoint_class_cooldown_without_immediate_retry(monkeypatch, tmp_path):
     class _Session:
         def __init__(self):
             self.calls = []
-
         def request(self, **kwargs):
             self.calls.append(dict(kwargs))
-            if len(self.calls) == 1:
-                return _JsonResponse(200, {
-                    "code": 109500,
-                    "msg": "The system is currently busy, please try again later.",
-                    "data": None,
-                })
-            return _JsonResponse(200, {"code": 0, "msg": "ok", "data": []})
+            return _JsonResponse(200, {
+                "code": 109500,
+                "msg": "busy; can retry after time: 4102444800000",
+                "data": None,
+            })
 
     session = _Session()
-    timestamps = iter((1000, 2000))
+    monkeypatch.setattr(bingx, "_109500_READ_COOLDOWNS", {})
+    monkeypatch.setattr(bingx, "_109500_COOLDOWNS_LOADED", False)
+    monkeypatch.setattr(bingx, "_109500_COOLDOWN_STATE_PATH", tmp_path / "109500-state.json")
     monkeypatch.setattr(bingx, "FAST_SESSION", session)
     monkeypatch.setattr(bingx, "API_KEY", "test-key")
     monkeypatch.setattr(bingx, "SECRET_KEY", "test-secret")
-    monkeypatch.setattr(bingx, "_apply_request_timestamp", lambda params: params.update(timestamp=next(timestamps)))
-    sleeps = []
-    monkeypatch.setattr(bingx.time, "sleep", lambda delay: sleeps.append(delay))
-
+    monkeypatch.setattr(bingx, "_apply_request_timestamp", lambda params: params.update(timestamp=1000))
     diagnostics = {}
-    result = bingx._request(
-        "GET", bingx.INCOME_HISTORY_PATH, {}, signed=True,
-        retryable=True, response_metadata=diagnostics,
-    )
+    result = bingx._request("GET", bingx.INCOME_HISTORY_PATH, {}, signed=True, retryable=True, response_metadata=diagnostics)
+    assert result["code"] == 109500
+    assert result["retry_after_ms"] == 4102444800000
+    assert len(session.calls) == 1
+    assert diagnostics["api_class"] == "cashflow"
+    blocked = bingx._request("GET", bingx.INCOME_HISTORY_PATH, {}, signed=True, retryable=True)
+    assert blocked["local_cooldown"] is True
+    assert len(session.calls) == 1
 
-    assert result == {"code": 0, "msg": "ok", "data": []}
-    assert len(session.calls) == 2
-    assert session.calls[0]["params"]["timestamp"] == 1000
-    assert session.calls[1]["params"]["timestamp"] == 2000
-    assert sleeps == [0.5]
-    assert diagnostics["transient_api_retry_count"] == 1
-    assert diagnostics["transient_api_retry_codes"] == [109500]
+
+def test_bingx_109500_cooldown_isolated_from_positions_and_protection_writes(monkeypatch, tmp_path):
+    class _Session:
+        def __init__(self):
+            self.calls = []
+        def request(self, **kwargs):
+            self.calls.append(dict(kwargs))
+            if len(self.calls) == 1:
+                return _JsonResponse(200, {"code": 109500, "msg": "busy; can retry after time: 4102444800000", "data": None})
+            return _JsonResponse(200, {"code": 0, "msg": "ok", "data": []})
+
+    session = _Session()
+    monkeypatch.setattr(bingx, "_109500_READ_COOLDOWNS", {})
+    monkeypatch.setattr(bingx, "_109500_COOLDOWNS_LOADED", False)
+    monkeypatch.setattr(bingx, "_109500_COOLDOWN_STATE_PATH", tmp_path / "109500-state.json")
+    monkeypatch.setattr(bingx, "FAST_SESSION", session)
+    monkeypatch.setattr(bingx, "API_KEY", "test-key")
+    monkeypatch.setattr(bingx, "SECRET_KEY", "test-secret")
+    monkeypatch.setattr(bingx, "_apply_request_timestamp", lambda params: params.update(timestamp=1000 + len(session.calls)))
+    cashflow = bingx._request("GET", bingx.INCOME_HISTORY_PATH, {}, signed=True, retryable=True)
+    assert cashflow["code"] == 109500
+    positions = bingx._request("GET", bingx.POSITION_PATH, {}, signed=True, retryable=False)
+    assert positions["code"] == 0
+    protection_write = bingx._request("POST", bingx.ORDER_PATH, {"symbol": "BTC-USDT"}, signed=True, retryable=True)
+    assert protection_write["code"] == 0
+    assert len(session.calls) == 3
 
 
 def test_bingx_retries_generic_server_busy_100503_for_signed_get(monkeypatch):
@@ -402,3 +421,60 @@ def test_bingx_never_retries_signed_order_write_on_transient_api_error(monkeypat
 
     assert result["code"] == 109500
     assert session.calls == 1
+
+
+def test_fill_history_retries_109400_currency_filter_without_currency(monkeypatch):
+    import event_engine.bingx as bingx
+    calls = []
+    def fake_request(method, path, params=None, **kwargs):
+        calls.append(dict(params or {}))
+        if len(calls) == 1:
+            return {"code": 109400, "msg": "Invalid currency input: err:USDT"}
+        return {"code": 0, "data": {"fill_orders": [{
+            "tradeId": "f-1", "orderId": "o-1", "symbol": "BTC-USDT",
+            "side": "BUY", "price": "100", "qty": "1", "time": 1_700_000_000_000,
+            "fee": "-0.01",
+        }]}}
+    monkeypatch.setattr(bingx, "to_bx_symbol", lambda _s: "BTC-USDT")
+    monkeypatch.setattr(bingx, "_request", fake_request)
+    result = bingx.get_fill_history("BTC", 1_699_999_999_000, 1_700_000_001_000, currency="USDT")
+    assert result["status"] == "ok"
+    assert calls[0]["currency"] == "USDT"
+    assert "currency" not in calls[1]
+    assert result["fills"][0]["fee_asset"] is None
+
+
+def test_bingx_109500_open_orders_and_order_lookup_have_independent_classes():
+    assert bingx._read_api_class(bingx.OPEN_ORDERS_PATH) == "protection"
+    assert bingx._read_api_class(bingx.ORDER_PATH) == "order_lookup"
+
+
+def test_bingx_successful_nonretryable_signed_get_clears_109500_class(monkeypatch, tmp_path):
+    class _Session:
+        def request(self, **kwargs):
+            return _JsonResponse(200, {"code": 0, "msg": "ok", "data": []})
+    state = {"positions": {"count": 2, "until_ms": 0, "reason": "old"}}
+    monkeypatch.setattr(bingx, "_109500_READ_COOLDOWNS", state)
+    monkeypatch.setattr(bingx, "_109500_COOLDOWNS_LOADED", True)
+    monkeypatch.setattr(bingx, "_109500_COOLDOWN_STATE_PATH", tmp_path / "cooldowns.json")
+    monkeypatch.setattr(bingx, "FAST_SESSION", _Session())
+    monkeypatch.setattr(bingx, "API_KEY", "test-key")
+    monkeypatch.setattr(bingx, "SECRET_KEY", "test-secret")
+    monkeypatch.setattr(bingx, "_apply_request_timestamp", lambda params: params.update(timestamp=1000))
+    result = bingx._request("GET", bingx.POSITION_PATH, {}, signed=True, retryable=False)
+    assert result["code"] == 0
+    assert "positions" not in state
+
+
+def test_bingx_109500_order_lookup_cooldown_is_persisted_and_loaded(monkeypatch, tmp_path):
+    import json
+    path = tmp_path / "cooldowns.json"
+    path.write_text(json.dumps({"base_url": bingx.BASE_URL, "classes": {
+        "order_lookup": {"count": 2, "until_ms": 4102444800000, "reason": "busy"},
+    }}), encoding="utf-8")
+    monkeypatch.setattr(bingx, "_109500_READ_COOLDOWNS", {})
+    monkeypatch.setattr(bingx, "_109500_COOLDOWNS_LOADED", False)
+    monkeypatch.setattr(bingx, "_109500_COOLDOWN_STATE_PATH", path)
+    bingx._load_109500_read_cooldowns()
+    assert bingx._109500_READ_COOLDOWNS["order_lookup"]["count"] == 2
+    assert bingx._109500_READ_COOLDOWNS["order_lookup"]["until_ms"] == 4102444800000
