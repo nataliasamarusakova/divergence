@@ -1,0 +1,78 @@
+name: Export read-only Binance Futures OHLCV for quant audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export-ohlcv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BINANCE_BASE_URL: https://fapi.binance.com
+      BINANCE_HTTP_PROXY: http://127.0.0.1:18080
+      BINANCE_VPN_ENABLED: "true"
+      BINANCE_HTTP_TIMEOUT_SEC: "15"
+      BINANCE_REQUEST_MIN_INTERVAL_SEC: "0.10"
+      BINANCE_MARKET_RETRY_ATTEMPTS: "3"
+      BINANCE_MARKET_RETRY_BACKOFF_SEC: "1"
+      VPN_EXPECTED_COUNTRY: NL
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install exporter dependency
+        run: python -m pip install --disable-pip-version-check 'requests>=2.32,<3'
+
+      - name: Install pinned WireProxy
+        env:
+          WIREPROXY_URL: https://github.com/windtf/wireproxy/releases/download/v1.1.3/wireproxy_linux_amd64.tar.gz
+          WIREPROXY_SHA256: e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/wireproxy" "$HOME/.local/bin"
+          archive="$HOME/.cache/wireproxy/wireproxy_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location "$WIREPROXY_URL" -o "$archive"
+          echo "$WIREPROXY_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.cache/wireproxy"
+          install -m 0755 "$HOME/.cache/wireproxy/wireproxy" "$HOME/.local/bin/wireproxy"
+
+      - name: Start Binance-only WireProxy
+        env:
+          WIREGUARD_CONF: ${{ secrets.WIREGUARD_CONF }}
+          WIREGUARD_CONF1: ${{ secrets.WIREGUARD_CONF1 }}
+          WIREGUARD_CONF2: ${{ secrets.WIREGUARD_CONF2 }}
+          VPN_EXPECTED_COUNTRY: NL
+          VPN_STATE_PATH: data/vpn_state.json
+        run: bash scripts/start_wireproxy_failover.sh
+
+      - name: Export OHLCV archive (public market data only)
+        run: python scripts/export_audit_ohlcv.py --output audit_ohlcv.tar.gz
+
+      - name: Upload OHLCV archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-ohlcv-binance-futures
+          path: audit_ohlcv.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stop Binance WireProxy
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          if [ -n "${VPN_DIR:-}" ] && [ -f "$VPN_DIR/wireproxy.pid" ]; then
+            pid="$(cat "$VPN_DIR/wireproxy.pid")"
+            kill "$pid" 2>/dev/null || true
+          fi

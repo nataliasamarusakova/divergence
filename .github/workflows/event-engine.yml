@@ -23,7 +23,7 @@ jobs:
     env:
       BINGX_ENV: vst
       BINGX_BASE_URL: https://open-api-vst.bingx.com
-      BINGX_MARGIN_USDT: "1"
+      BINGX_MARGIN_USDT: "2"
       BINGX_LEVERAGE: "10"
       BINGX_MAX_LEVERAGE: "10"
       BINGX_POSITION_MODE: HEDGE
@@ -78,9 +78,10 @@ jobs:
       COMPOUND_CVD_MAX: "25"
       COMPOUND_LIQ_LONG_MIN: "150000"
       SYMBOL_LOSS_COOLDOWN_MIN: "0"
-      # New positions use TP1 + terminal TP2 when executable; if the filled size cannot support both, use nearest TP1 for the full size.
-      REJECT_SINGLE_TP: "false"
-      REQUIRE_MULTI_TP: "false"
+      # New positions require two executable TP legs; failed post-fill verification triggers controlled rollback.
+      REJECT_SINGLE_TP: "true"
+      REQUIRE_MULTI_TP: "true"
+      MIN_EFFECTIVE_WEIGHTED_RR: "1.05"
       FIXED_STOP_LOSS_PCT: "7.00"
       REJECT_ATR_RISK_CLIP: "false"
       MAX_ENTRY_RISK_PCT: "7.00"
@@ -331,70 +332,22 @@ jobs:
           install -m 0755 "$CACHE_DIR/wireproxy" "$BIN_DIR/wireproxy"
           "$BIN_DIR/wireproxy" --version
 
-      - name: Start Binance-only WireProxy
+      - name: Start Binance-only WireProxy (three-slot failover)
         env:
           WIREGUARD_CONF: ${{ secrets.WIREGUARD_CONF }}
+          WIREGUARD_CONF1: ${{ secrets.WIREGUARD_CONF1 }}
+          WIREGUARD_CONF2: ${{ secrets.WIREGUARD_CONF2 }}
+          VPN_EXPECTED_COUNTRY: NL
+          VPN_STATE_PATH: data/vpn_state.json
+        shell: bash
+        run: bash scripts/start_wireproxy_failover.sh
+
+      - name: Direct egress diagnostic (non-blocking)
         shell: bash
         run: |
-          set -euo pipefail
-
-          test -n "${WIREGUARD_CONF:-}"
-          export VPN_DIR="$(mktemp -d)"
-          echo "VPN_DIR=$VPN_DIR" >> "$GITHUB_ENV"
-          WG_CONF="$VPN_DIR/wg.conf"
-          PROXY_CONF="$VPN_DIR/wireproxy.conf"
-          printf '%s\n' "$WIREGUARD_CONF" > "$WG_CONF"
-          chmod 600 "$WG_CONF"
-
-          cat > "$PROXY_CONF" <<EOF
-          WGConfig = $WG_CONF
-
-          [http]
-          BindAddress = 127.0.0.1:18080
-          EOF
-          chmod 600 "$PROXY_CONF"
-
-          "$HOME/.local/bin/wireproxy" --configtest -c "$PROXY_CONF"
-          "$HOME/.local/bin/wireproxy" -c "$PROXY_CONF" >"$VPN_DIR/wireproxy.log" 2>&1 &
-          echo $! > "$VPN_DIR/wireproxy.pid"
-
-          for _ in $(seq 1 30); do
-            if curl --silent --show-error --fail --noproxy "" \
-              --proxy "http://127.0.0.1:18080" \
-              --connect-timeout 3 --max-time 8 \
-              https://ipinfo.io/json -o "$VPN_DIR/proxy-ipinfo.json"; then
-              break
-            fi
-            sleep 1
-          done
-
-          test -s "$VPN_DIR/proxy-ipinfo.json" || {
-            echo 'ERROR: Binance WireProxy did not become usable' >&2
-            cat "$VPN_DIR/wireproxy.log" >&2 || true
-            exit 1
-          }
-
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          vpn_dir = Path(os.environ["VPN_DIR"])
-          data = json.loads((vpn_dir / "proxy-ipinfo.json").read_text())
-          expected = os.environ["VPN_EXPECTED_COUNTRY"]
-          actual = str(data.get("country", "")).upper()
-          print(json.dumps({k: data.get(k) for k in ("ip", "country", "city", "org")}, indent=2))
-          if expected and actual != expected.upper():
-              raise SystemExit(f"VPN country mismatch: expected {expected}, got {actual}")
-          PY
-
           echo '=== DIRECT EGRESS (NO PROXY) ==='
-          curl --fail --silent --show-error --noproxy '*' --max-time 10 https://ipinfo.io/json
+          curl --silent --show-error --noproxy '*' --max-time 5 https://ipinfo.io/json || echo 'direct egress check skipped (429/unavailable)'
           echo
-
-          if ip link show wg0 >/dev/null 2>&1; then
-            echo 'ERROR: global wg0 interface exists; Binance VPN must remain userspace-only' >&2
-            exit 1
-          fi
 
       - name: Rotate oversized action journal without losing history
         shell: bash
@@ -590,6 +543,9 @@ jobs:
           # exist, leaving their deletions unstaged; git rebase then refuses to run.
           git add -A -- data/
           git add -f -- data/timeframe_scan_state.json
+          if [ -f data/vpn_state.json ]; then
+            git add -f -- data/vpn_state.json
+          fi
           git add -f data/archive/*.jsonl.gz 2>/dev/null || true
 
           if ! git diff --quiet; then
@@ -780,6 +736,7 @@ jobs:
           name: divergence-runtime-state-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             data/timeframe_scan_state.json
+            data/vpn_state.json
             data/*.jsonl
             data/*.json
             data/archive/*.jsonl.gz

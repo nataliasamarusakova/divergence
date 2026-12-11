@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   vpn-test:
@@ -20,6 +20,9 @@ jobs:
       AUDIT_SYMBOLS_BINGX: BTC-USDT,XRP-USDT,KAITO-USDT
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -47,67 +50,22 @@ jobs:
           install -m 0755 "$CACHE_DIR/wireproxy" "$BIN_DIR/wireproxy"
           "$BIN_DIR/wireproxy" --version
 
-      - name: Start Binance-only WireProxy
+      - name: Start Binance-only WireProxy (three-slot failover)
         env:
           WIREGUARD_CONF: ${{ secrets.WIREGUARD_CONF }}
+          WIREGUARD_CONF1: ${{ secrets.WIREGUARD_CONF1 }}
+          WIREGUARD_CONF2: ${{ secrets.WIREGUARD_CONF2 }}
+          VPN_EXPECTED_COUNTRY: NL
+          VPN_STATE_PATH: data/vpn_state.json
+        shell: bash
+        run: bash scripts/start_wireproxy_failover.sh
+
+      - name: Direct egress diagnostic (non-blocking)
         shell: bash
         run: |
-          set -euo pipefail
-          test -n "${WIREGUARD_CONF:-}"
-          export VPN_DIR="$(mktemp -d)"
-          echo "VPN_DIR=$VPN_DIR" >> "$GITHUB_ENV"
-          WG_CONF="$VPN_DIR/wg.conf"
-          PROXY_CONF="$VPN_DIR/wireproxy.conf"
-          printf '%s\n' "$WIREGUARD_CONF" > "$WG_CONF"
-          chmod 600 "$WG_CONF"
-          cat > "$PROXY_CONF" <<EOF
-          WGConfig = $WG_CONF
-
-          [http]
-          BindAddress = 127.0.0.1:18080
-          EOF
-          chmod 600 "$PROXY_CONF"
-          "$HOME/.local/bin/wireproxy" --configtest -c "$PROXY_CONF"
-          "$HOME/.local/bin/wireproxy" -c "$PROXY_CONF" >"$VPN_DIR/wireproxy.log" 2>&1 &
-          echo $! > "$VPN_DIR/wireproxy.pid"
-
-          for _ in $(seq 1 30); do
-            if curl --silent --show-error --fail --noproxy "" \
-              --proxy "http://127.0.0.1:18080" \
-              --connect-timeout 3 --max-time 8 \
-              https://ipinfo.io/json -o "$VPN_DIR/proxy-ipinfo.json"; then
-              break
-            fi
-            sleep 1
-          done
-
-          test -s "$VPN_DIR/proxy-ipinfo.json" || {
-            echo 'ERROR: Binance WireProxy did not become usable' >&2
-            cat "$VPN_DIR/wireproxy.log" >&2 || true
-            exit 1
-          }
-
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          vpn_dir = Path(os.environ["VPN_DIR"])
-          data = json.loads((vpn_dir / "proxy-ipinfo.json").read_text())
-          expected = os.environ["VPN_EXPECTED_COUNTRY"]
-          actual = str(data.get("country", "")).upper()
-          print(json.dumps({k: data.get(k) for k in ("ip", "country", "city", "org")}, indent=2))
-          if expected and actual != expected.upper():
-              raise SystemExit(f"VPN country mismatch: expected {expected}, got {actual}")
-          PY
-
           echo '=== DIRECT EGRESS (NO PROXY) ==='
-          curl --fail --silent --show-error --noproxy '*' --max-time 10 https://ipinfo.io/json
+          curl --silent --show-error --noproxy '*' --max-time 5 https://ipinfo.io/json || echo 'direct egress check skipped (429/unavailable)'
           echo
-
-          if ip link show wg0 >/dev/null 2>&1; then
-            echo 'ERROR: global wg0 interface exists; Binance VPN must remain userspace-only' >&2
-            exit 1
-          fi
 
       - name: DNS and routing diagnostics
         shell: bash
@@ -528,6 +486,12 @@ jobs:
             fi
             rm -rf "$VPN_DIR"
           fi
+
+      - name: Commit VPN slot state
+        if: always()
+        shell: bash
+        run: bash scripts/commit_vpn_state.sh
+
 
       - name: Publish diagnostic artifact
         if: always()
