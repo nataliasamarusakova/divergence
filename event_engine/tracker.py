@@ -2139,6 +2139,7 @@ def _move_sl_to_break_even(
             "side": restore_side,
             "positionSide": direction,
             "type": "STOP_MARKET",
+            "workingType": "MARK_PRICE",
             "stopPrice": _format_price(old_sl_price, price_precision),
             "quantity": _format_qty(qty, precision),
         }
@@ -2205,6 +2206,7 @@ def _move_sl_to_break_even(
         "side": sl_side,
         "positionSide": direction,
         "type": "STOP_MARKET",
+        "workingType": "MARK_PRICE",
         "stopPrice": _format_price(entry_price, price_precision),
         "quantity": _format_qty(qty, precision),
     }
@@ -4282,6 +4284,23 @@ def update_active_trades() -> None:
             sl_order_id = trade.get("sl_order", {}).get("order_id") if isinstance(trade.get("sl_order"), dict) else None
 
             sl_exit_price, filled_sl_id = _get_filled_sl_from_trade(symbol, trade)
+            filled_sl_raw_order = None
+            if filled_sl_id:
+                try:
+                    _sl_lookup = get_order(symbol, filled_sl_id)
+                    if isinstance(_sl_lookup, dict) and str(_sl_lookup.get("status", "")).lower() == "ok":
+                        _raw = _sl_lookup.get("raw_order")
+                        if isinstance(_raw, dict):
+                            filled_sl_raw_order = _raw
+                            _history = trade.setdefault("sl_order_history", [])
+                            _existing = next((x for x in _history if isinstance(x, dict) and str(x.get("order_id", "")) == str(filled_sl_id)), None)
+                            if _existing is None:
+                                _existing = {"order_id": str(filled_sl_id)}
+                                _history.append(_existing)
+                            _existing["raw_order"] = _raw
+                            _existing["filled_lookup_ts"] = now_ms
+                except Exception as _sl_exc:
+                    log.warning("[TRACKER_SL] raw filled-order lookup failed %s %s: %s", symbol, filled_sl_id, _sl_exc)
             if closed_by_tp and rem_qty <= qty_epsilon:
                 exit_reason = "TAKE_PROFIT_FULL"
                 exit_price_source = "TP_WEIGHTED_AVERAGE"
@@ -4470,6 +4489,8 @@ def update_active_trades() -> None:
                         "tail_loss_multiple": tail_loss_multiple,
                         "stop_slippage_pct": stop_slippage_pct,
                         "filled_sl_order_id": filled_sl_id,
+                        "sl_order_raw": filled_sl_raw_order,
+                        "sl_order_history": list(trade.get("sl_order_history", [])) if isinstance(trade.get("sl_order_history"), list) else [],
                         "manual_exit_order_id": trade.get("manual_exit_order_id"),
                         "sl_order_history": list(trade.get("sl_order_history", [])) if isinstance(trade.get("sl_order_history"), list) else [],
                         "exit_order_ids": sorted({

@@ -4345,6 +4345,7 @@ def ensure_directional_protection(
             "side": "SELL" if direction == "LONG" else "BUY",
             "positionSide": direction,
             "type": "STOP_MARKET",
+            "workingType": "MARK_PRICE",
             "stopPrice": _format_price(sl_price, price_precision),
             "quantity": _format_qty(position_qty, precision),
         }
