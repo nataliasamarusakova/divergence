@@ -25,7 +25,6 @@ def test_all_previously_active_pattern_engines_remain_enabled_in_current_release
     env = _env()
     enabled_in_v12 = {
         "ENABLE_DIVERGENCE_ENGINE",
-        "ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE",
         "ENABLE_HARMONIC_PATTERN_ENGINE",
         "ENABLE_MACD_4H_ENGINE",
         "ENABLE_MA_COMPRESSION_ENGINE",
@@ -79,3 +78,8 @@ def test_breaker_bullish_and_breakout_momentum_are_not_hard_denied():
     assert "CRT_BULLISH" not in denylist
     assert env.get("ENABLE_BREAKOUT_MOMENTUM_ENGINE", "false").lower() == "true"
     assert env.get("ENABLE_BREAKER_BLOCK_ENGINE", "false").lower() == "true"
+
+
+def test_volume_profile_engine_is_disabled_in_v1436_release():
+    env = _env()
+    assert env.get("ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE", "true").lower() == "false"

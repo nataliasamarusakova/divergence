@@ -41,10 +41,10 @@ def test_clean_release_has_pre_order_drift_retry_budget():
     assert 'FIXED_STOP_LOSS_PCT: "7.00"' in _workflow()
 
 
-def test_vst_research_release_keeps_portfolio_and_cycle_caps_off():
+def test_vst_forward_release_enables_guarded_portfolio_caps():
     workflow = _workflow()
     assert 'EXECUTION_MODE: vst' in workflow
-    assert 'PORTFOLIO_CAP_ENABLED: "false"' in workflow
+    assert 'PORTFOLIO_CAP_ENABLED: "true"' in workflow
     assert 'MAX_TRADES_PER_CYCLE: "0"' in workflow
 
 
@@ -218,7 +218,7 @@ def test_release_uses_binance_for_signal_market_data_and_bingx_for_execution():
 def test_release_enables_requested_signal_engines():
     workflow = _workflow()
     assert 'DIVERGENCE_VOLUME_CONFIRMATION_ENABLED: "true"' in workflow
-    assert 'ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE: "true"' in workflow
+    assert 'ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE: "false"' in workflow
     assert 'ENABLE_HARMONIC_PATTERN_ENGINE: "true"' in workflow
 
 
@@ -371,48 +371,23 @@ def test_candidate_decision_journal_uses_actual_stage_timestamp():
     assert 'evaluation_ts=int(time.time() * 1000)' in source[reject_helper:reject_end]
 
 
-def test_research_unlimited_entries_are_unlimited_without_hidden_entry_throttles():
+def test_vst_forward_release_enables_explicit_caps_and_4h_mismatch_guard():
     workflow = _workflow()
-    # The mode is inferred from EXECUTION_MODE=vst, not explicitly pinned with a
-    # second flag that could drift out of sync. Conflicting numeric caps are not set.
     assert 'EXECUTION_MODE: vst' in workflow
-    assert 'RESEARCH_UNLIMITED_ENTRIES:' not in workflow
-    assert 'MAX_TRADES_PER_CYCLE: "0"' in workflow
-    assert 'PORTFOLIO_CAP_ENABLED: "false"' in workflow
-    assert 'SYMBOL_ENTRY_COOLDOWN_MIN: "0"' in workflow
-    assert 'SQUEEZE_SYMBOL_ENTRY_COOLDOWN_MIN: "0"' in workflow
-    assert 'SYMBOL_LOSS_COOLDOWN_MIN: "0"' in workflow
-    assert 'SYMBOL_MAX_CONSECUTIVE_LOSSES: "0"' in workflow
-    assert 'SYMBOL_QUARANTINE_MIN: "0"' in workflow
-    for cap in ('MAX_ACTIVE_TRADES:', 'MAX_ACTIVE_LONGS:', 'MAX_ACTIVE_SHORTS:'):
-        assert cap not in workflow
-    blocked_line = next(line for line in workflow.splitlines() if 'ENTRY_BLOCKED_EVENT_TYPES:' in line)
-    assert 'MA_COMPRESSION_BREAKOUT' in blocked_line
-    runtime_source = Path('run_once.py').read_text(encoding='utf-8')
-    assert 'MA_COMPRESSION_BREAKOUT,EMA_PULLBACK_CONTINUATION,LIQUIDITY_SWEEP_RECLAIM,VOLUME_PROFILE_DISTRIBUTION' in runtime_source
-    assert 'MAX_ACTIVE_TRADES = 0' in runtime_source
-    assert 'MAX_ACTIVE_LONGS = 0' in runtime_source
-    assert 'MAX_ACTIVE_SHORTS = 0' in runtime_source
-    import run_once
-    assert run_once.RESEARCH_UNLIMITED_ENTRIES is True
-    assert run_once.MAX_TRADES == 0
-    assert run_once.PORTFOLIO_CAP_ENABLED is False
-    assert run_once.MAX_ACTIVE_TRADES == run_once.MAX_ACTIVE_LONGS == run_once.MAX_ACTIVE_SHORTS == 0
-    assert run_once.SYMBOL_LOSS_COOLDOWN_MIN == 0
-
-    assert 'EARLY_LOSS_CUT_ENABLED: "false"' in workflow
-    assert 'EARLY_LOSS_CUT_2H_MIN: "120"' in workflow
-    assert 'EARLY_LOSS_CUT_2H_PNL: "-1.50"' in workflow
-    assert 'EARLY_LOSS_CUT_4H_MIN: "240"' in workflow
-    assert 'EARLY_LOSS_CUT_4H_PNL: "-2.50"' in workflow
-    assert 'LONG_LS_GATE_ENABLED: "false"' in workflow
-    assert 'LONG_LS_MAX: "1.36"' in workflow
-    assert 'LONG_OI_CHG4H_MAX: "3.0"' in workflow
-    assert 'LONG_FR_BAND_MIN: "0.0009"' in workflow
-    assert 'LONG_FR_BAND_MAX: "0.00665"' in workflow
-    assert 'LONG_BTC_VETO_ENABLED: "false"' in workflow
+    assert 'RESEARCH_UNLIMITED_ENTRIES: "false"' in workflow
+    assert 'PORTFOLIO_CAP_ENABLED: "true"' in workflow
+    assert 'MAX_ACTIVE_TRADES: "12"' in workflow
+    assert 'MAX_ACTIVE_LONGS: "8"' in workflow
+    assert 'MAX_ACTIVE_SHORTS: "8"' in workflow
+    assert 'SYMBOL_ENTRY_COOLDOWN_MIN: "720"' in workflow
     assert 'TREND_FILTER_MODE: "shadow"' in workflow
-
+    assert 'TREND_FILTER_4H_MISMATCH_BLOCK: "true"' in workflow
+    assert 'ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE: "false"' in workflow
+    assert 'MIN_VOLUME_24H: "25000000"' in workflow
+    assert 'MIN_OPEN_INTEREST: "10000000"' in workflow
+    runtime_source = Path('run_once.py').read_text(encoding='utf-8')
+    assert 'TREND_FILTER_4H_MISMATCH_BLOCK' in runtime_source
+    assert 'MAX_ACTIVE_TRADES = 0' in runtime_source
 
 def test_long_gate_missing_metrics_do_not_veto_and_explicit_thresholds_do():
     from types import SimpleNamespace

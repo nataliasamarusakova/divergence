@@ -252,6 +252,7 @@ MIN_SHORT_SCORE = float(os.environ.get("MIN_SHORT_SETUP_SCORE", "70"))
 # trigger construction, execution, or accounting while mode=shadow.
 TREND_FILTER_ENABLED = os.environ.get("TREND_FILTER_ENABLED", "false").lower() == "true"
 TREND_FILTER_MODE = os.environ.get("TREND_FILTER_MODE", "off").strip().lower()
+TREND_FILTER_4H_MISMATCH_BLOCK = os.environ.get("TREND_FILTER_4H_MISMATCH_BLOCK", "false").strip().lower() == "true"
 if TREND_FILTER_MODE not in {"off", "shadow", "enforce"}:
     TREND_FILTER_MODE = "off"
 TREND_FILTER_MIN_1H_BARS = max(200, int(os.environ.get("TREND_FILTER_MIN_1H_BARS", "400")))
@@ -341,23 +342,22 @@ if AJAY_SR_ROOM_MODE not in {"off", "shadow", "enforce"}:
     AJAY_SR_ROOM_MODE = "shadow"
 AJAY_SR_REQUIRE_DATA = os.environ.get("AJAY_SR_REQUIRE_DATA", "false").lower() == "true"
 
-# Research/VST mode deliberately disables entry-cap throttles so valid signals can be
-# observed and statistically evaluated. Live-like modes keep the production limits.
+# Sandbox execution defaults to research-unlimited for backward compatibility,
+# but an explicit RESEARCH_UNLIMITED_ENTRIES=false opts into guarded VST collection.
 _EXECUTION_MODE_HINT = os.environ.get("EXECUTION_MODE", os.environ.get("BINGX_ENV", "vst")).strip().lower()
 _RESEARCH_UNLIMITED_ENTRY_MODES = {"vst", "test", "demo", "simulated"}
-# In the named research/sandbox modes this is a hard invariant, not a workflow-only
-# convention: a stale RESEARCH_UNLIMITED_ENTRIES=false secret cannot re-enable caps.
-RESEARCH_UNLIMITED_ENTRIES = (
-    _EXECUTION_MODE_HINT in _RESEARCH_UNLIMITED_ENTRY_MODES
-    or os.environ.get("RESEARCH_UNLIMITED_ENTRIES", "false").strip().lower() == "true"
-)
+# Explicit operator policy wins over the sandbox default. When unlimited mode is
+# selected, the downstream normalization below still guarantees that caps stay off.
+RESEARCH_UNLIMITED_ENTRIES = os.environ.get(
+    "RESEARCH_UNLIMITED_ENTRIES",
+    "true" if _EXECUTION_MODE_HINT in _RESEARCH_UNLIMITED_ENTRY_MODES else "false",
+).strip().lower() == "true"
 PORTFOLIO_CAP_ENABLED = os.environ.get(
     "PORTFOLIO_CAP_ENABLED",
     "false" if RESEARCH_UNLIMITED_ENTRIES else "true",
 ).strip().lower() == "true"
 MAX_TRADES = int(os.environ.get("MAX_TRADES_PER_CYCLE", "0" if RESEARCH_UNLIMITED_ENTRIES else "3"))
-# VST/research unlimited mode is an invariant: conflicting deployment variables
-# must not silently re-introduce a global, directional, or per-cycle entry cap.
+# Explicit research-unlimited mode overrides conflicting cap variables.
 if RESEARCH_UNLIMITED_ENTRIES:
     PORTFOLIO_CAP_ENABLED = False
     MAX_TRADES = 0
@@ -6241,6 +6241,19 @@ def _trend_filter_enforce_reject(snapshot: dict[str, Any] | None, mode: str) -> 
     return str(mode or "off").lower() == "enforce" and (not isinstance(snapshot, dict) or snapshot.get("trend_decision") != "ALIGNED")
 
 
+def _trend_4h_mismatch_block_reason(direction: str, snapshot: dict[str, Any] | None) -> str | None:
+    """Narrow 4H guard: mismatch and unknown fail closed; transition remains allowed."""
+    if not isinstance(snapshot, dict):
+        return "TREND_4H_UNKNOWN"
+    trend_4h = str(snapshot.get("trend_4h") or "UNKNOWN").upper()
+    if trend_4h == "UNKNOWN":
+        return "TREND_4H_UNKNOWN"
+    expected = "BULL" if str(direction).upper() == "LONG" else "BEAR"
+    if trend_4h in {"BULL", "BEAR"} and trend_4h != expected:
+        return "TREND_4H_DIRECTION_MISMATCH"
+    return None
+
+
 def _reconciliation_blocks_new_entries(reconciliation_result: Any) -> bool:
     """Fail closed unless reconciliation explicitly confirms full completion."""
     return not (
@@ -7220,6 +7233,15 @@ def main() -> None:
                         continue
             else:
                 trend_snapshot = None
+
+            # Narrow 4H-only veto: preserve 1H pullbacks and 4H TRANSITION.
+            # UNKNOWN is fail-closed when this guard is enabled; no incomplete HTF
+            # context is silently treated as aligned.
+            if TREND_FILTER_4H_MISMATCH_BLOCK:
+                _4h_block_reason = _trend_4h_mismatch_block_reason(direction, trend_snapshot)
+                if _4h_block_reason:
+                    reject_candidate("TREND_FILTER", _4h_block_reason, trend_filter=_journal_safe(trend_snapshot))
+                    continue
 
             # Optional B4/B5 directional protections are hard gates when enabled,
             # independent of ENTRY_QUALITY_MODE="shadow". The current research policy

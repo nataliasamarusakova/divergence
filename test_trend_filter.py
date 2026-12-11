@@ -202,3 +202,23 @@ def test_trend_history_does_not_refetch_when_causal_bars_are_sufficient(monkeypa
     assert refetched is False
     assert out is df
     assert calls == []
+
+
+def test_narrow_4h_guard_blocks_only_directional_mismatch_and_unknown():
+    import run_once
+
+    # LONG continuation/pullback is allowed when 4H is aligned even if 1H
+    # itself is transitioning; the guard intentionally reads only trend_4h.
+    assert run_once._trend_4h_mismatch_block_reason(
+        "LONG", {"trend_4h": "BULL", "trend_1h": "TRANSITION"}
+    ) is None
+    assert run_once._trend_4h_mismatch_block_reason(
+        "SHORT", {"trend_4h": "BEAR", "trend_1h": "TRANSITION"}
+    ) is None
+    # 4H TRANSITION is not a mismatch and remains available to the shadow policy.
+    assert run_once._trend_4h_mismatch_block_reason("LONG", {"trend_4h": "TRANSITION"}) is None
+    assert run_once._trend_4h_mismatch_block_reason("SHORT", {"trend_4h": "TRANSITION"}) is None
+    assert run_once._trend_4h_mismatch_block_reason("LONG", {"trend_4h": "BEAR"}) == "TREND_4H_DIRECTION_MISMATCH"
+    assert run_once._trend_4h_mismatch_block_reason("SHORT", {"trend_4h": "BULL"}) == "TREND_4H_DIRECTION_MISMATCH"
+    assert run_once._trend_4h_mismatch_block_reason("LONG", {"trend_4h": "UNKNOWN"}) == "TREND_4H_UNKNOWN"
+    assert run_once._trend_4h_mismatch_block_reason("LONG", None) == "TREND_4H_UNKNOWN"

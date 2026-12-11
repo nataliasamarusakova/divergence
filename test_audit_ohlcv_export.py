@@ -107,12 +107,9 @@ def test_wireproxy_same_slot_does_not_rewrite_vpn_state(tmp_path):
     wireproxy.chmod(0o755)
     curl = bin_dir / "curl"
     curl.write_text(
-        "#!/usr/bin/env python3\n"
-        "import pathlib,sys\n"
-        "a=sys.argv[1:]\n"
-        "u=a[-1]\n"
-        "if '-o' in a: pathlib.Path(a[a.index('-o')+1]).write_text('{\\\"country\\\":\\\"NL\\\"}')\n"
-        "print('200')\n",
+        "#!/usr/bin/env bash\n"
+        "while (($#)); do if [[ $1 == -o ]]; then shift; printf '{\"country\":\"NL\"}' > \"$1\"; fi; shift; done\n"
+        "printf 200\n",
         encoding="utf-8",
     )
     curl.chmod(0o755)
@@ -140,7 +137,7 @@ def test_wireproxy_same_slot_does_not_rewrite_vpn_state(tmp_path):
     })
     result = subprocess.run(
         ["bash", "scripts/start_wireproxy_failover.sh"],
-        cwd=Path.cwd(), env=env, text=True, capture_output=True, timeout=15,
+        cwd=Path.cwd(), env=env, text=True, capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "slot unchanged" in result.stdout

@@ -93,19 +93,19 @@ def test_emergency_close_requires_two_explicit_not_found_reads(monkeypatch):
     assert len(calls) == 2
 
 
-def test_research_unlimited_mode_overrides_all_entry_cooldown_and_quarantine_env(monkeypatch):
+def test_explicit_false_allows_vst_portfolio_caps_and_cooldowns(monkeypatch):
     root = Path(__file__).resolve().parent
     env = os.environ.copy()
     env.update({
-        # A stale explicit false must not override the VST research invariant.
+        # Explicit false selects guarded VST forward mode.
         "RESEARCH_UNLIMITED_ENTRIES": "false",
         "EXECUTION_MODE": "vst",
         "MAX_TRADES_PER_CYCLE": "2",
         "MAX_ACTIVE_TRADES": "12",
-        "MAX_ACTIVE_LONGS": "6",
-        "MAX_ACTIVE_SHORTS": "6",
+        "MAX_ACTIVE_LONGS": "8",
+        "MAX_ACTIVE_SHORTS": "8",
         "PORTFOLIO_CAP_ENABLED": "true",
-        "SYMBOL_ENTRY_COOLDOWN_MIN": "25",
+        "SYMBOL_ENTRY_COOLDOWN_MIN": "720",
         "SQUEEZE_SYMBOL_ENTRY_COOLDOWN_MIN": "45",
         "SYMBOL_LOSS_COOLDOWN_MIN": "360",
         "SYMBOL_MAX_CONSECUTIVE_LOSSES": "3",
@@ -113,17 +113,17 @@ def test_research_unlimited_mode_overrides_all_entry_cooldown_and_quarantine_env
     })
     code = (
         "import run_once; "
-        "assert run_once.RESEARCH_UNLIMITED_ENTRIES is True; "
-        "assert run_once.MAX_TRADES == 0; "
-        "assert run_once.PORTFOLIO_CAP_ENABLED is False; "
-        "assert run_once.MAX_ACTIVE_TRADES == 0; "
-        "assert run_once.MAX_ACTIVE_LONGS == 0; "
-        "assert run_once.MAX_ACTIVE_SHORTS == 0; "
-        "assert run_once.SYMBOL_ENTRY_COOLDOWN_MIN == 0; "
-        "assert run_once.SQUEEZE_SYMBOL_ENTRY_COOLDOWN_MIN == 0; "
-        "assert run_once.SYMBOL_LOSS_COOLDOWN_MIN == 0; "
-        "assert run_once.SYMBOL_MAX_CONSECUTIVE_LOSSES == 0; "
-        "assert run_once.SYMBOL_QUARANTINE_MIN == 0"
+        "assert run_once.RESEARCH_UNLIMITED_ENTRIES is False; "
+        "assert run_once.MAX_TRADES == 2; "
+        "assert run_once.PORTFOLIO_CAP_ENABLED is True; "
+        "assert run_once.MAX_ACTIVE_TRADES == 12; "
+        "assert run_once.MAX_ACTIVE_LONGS == 8; "
+        "assert run_once.MAX_ACTIVE_SHORTS == 8; "
+        "assert run_once.SYMBOL_ENTRY_COOLDOWN_MIN == 720; "
+        "assert run_once.SQUEEZE_SYMBOL_ENTRY_COOLDOWN_MIN == 45; "
+        "assert run_once.SYMBOL_LOSS_COOLDOWN_MIN == 360; "
+        "assert run_once.SYMBOL_MAX_CONSECUTIVE_LOSSES == 3; "
+        "assert run_once.SYMBOL_QUARANTINE_MIN == 360"
     )
     result = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr or result.stdout

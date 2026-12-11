@@ -89,31 +89,32 @@ def test_vpn_diagnostic_scopes_proxy_to_binance_only():
     assert 'expected_request_count = 23' in workflow
 
 
-def test_vst_research_mode_disables_entry_caps(monkeypatch):
+def test_vst_explicit_guarded_mode_enforces_portfolio_capacity_and_cooldown(monkeypatch, tmp_path):
     import run_once
 
-    # The current package defaults to VST/demo research mode. In that mode the
-    # portfolio cap (12 total / 6 long / 6 short) and per-cycle entry cap are off
-    # so valid signals are not filtered merely for statistical collection.
-    monkeypatch.setattr(run_once, "PORTFOLIO_CAP_ENABLED", False)
-    monkeypatch.setattr(run_once, "MAX_TRADES", 0)
+    monkeypatch.setattr(run_once, "PORTFOLIO_CAP_ENABLED", True)
+    monkeypatch.setattr(run_once, "MAX_ACTIVE_TRADES", 12)
+    monkeypatch.setattr(run_once, "MAX_ACTIVE_LONGS", 8)
+    monkeypatch.setattr(run_once, "MAX_ACTIVE_SHORTS", 8)
+    monkeypatch.setattr(run_once, "SYMBOL_ENTRY_COOLDOWN_MIN", 720.0)
 
-    active_total = 999
-    active_longs = 999
-    active_shorts = 999
-    direction = "LONG"
+    def cap_hit(active_total, active_longs, active_shorts, direction):
+        return run_once.PORTFOLIO_CAP_ENABLED and (
+            active_total >= run_once.MAX_ACTIVE_TRADES
+            or (direction == "LONG" and active_longs >= run_once.MAX_ACTIVE_LONGS)
+            or (direction == "SHORT" and active_shorts >= run_once.MAX_ACTIVE_SHORTS)
+        )
 
-    portfolio_cap_hit = run_once.PORTFOLIO_CAP_ENABLED and (
-        active_total >= run_once.MAX_ACTIVE_TRADES
-        or (direction == "LONG" and active_longs >= run_once.MAX_ACTIVE_LONGS)
-        or (direction == "SHORT" and active_shorts >= run_once.MAX_ACTIVE_SHORTS)
-    )
-    assert portfolio_cap_hit is False
-    assert run_once.MAX_TRADES <= 0
-    assert run_once.MAX_ACTIVE_TRADES == 0
-    assert run_once.MAX_ACTIVE_LONGS == 0
-    assert run_once.MAX_ACTIVE_SHORTS == 0
+    assert cap_hit(12, 8, 4, "LONG") is True
+    assert cap_hit(10, 8, 2, "LONG") is True
+    assert cap_hit(10, 2, 8, "SHORT") is True
+    assert cap_hit(10, 5, 5, "LONG") is False
 
+    now_ms = 1_800_000_000_000
+    latest = {"BTC": now_ms - 11 * 60 * 60 * 1000}
+    assert run_once._symbol_on_cooldown("BTC-USDT", latest, now_ms, 720.0) is True
+    latest["BTC"] = now_ms - 13 * 60 * 60 * 1000
+    assert run_once._symbol_on_cooldown("BTC-USDT", latest, now_ms, 720.0) is False
 
 def test_vst_workflow_has_unlimited_cycle_entry_cap():
     from pathlib import Path

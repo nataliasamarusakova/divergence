@@ -1362,7 +1362,9 @@ def test_move_sl_to_break_even_cancels_old_sl_before_creating_new(monkeypatch):
 
     monkeypatch.setattr(tr, "cancel_order", fake_cancel)
 
+    posted_params = {}
     def fake_verified(symbol, direction, params, client_order_id, **kwargs):
+        posted_params.update(params)
         calls.append(("post",))
         posted["done"] = True
         return {"code": 0, "data": {"order": {"orderId": "NEW1", "clientOrderId": client_order_id}}}
@@ -1376,6 +1378,7 @@ def test_move_sl_to_break_even_cancels_old_sl_before_creating_new(monkeypatch):
     assert result["order_id"] == "NEW1"
     assert calls[0] == ("cancel", "OLD1"), "old SL must be cancelled first"
     assert calls[1] == ("post",), "new BE SL must be created after old cancel"
+    assert posted_params.get("workingType") == "MARK_PRICE"
 
 
 def test_move_sl_to_break_even_aborts_when_old_cancel_fails(monkeypatch):
@@ -2037,7 +2040,7 @@ def test_ensure_protection_caps_legacy_three_tp_input_to_two_orders(monkeypatch)
 
     def fake_post(symbol, direction, params, client_order_id, **kwargs):
         order_id = f"O{len(posted) + 1}"
-        posted.append((params["type"], params.get("stopPrice"), params["quantity"]))
+        posted.append((params["type"], params.get("stopPrice"), params["quantity"], params.get("workingType")))
         if params["type"] == "STOP_MARKET":
             live_orders["sl_orders"] = [{
                 "orderId": order_id,
@@ -2072,6 +2075,7 @@ def test_ensure_protection_caps_legacy_three_tp_input_to_two_orders(monkeypatch)
     assert [x["price"] for x in out["tp_orders"]] == pytest.approx([104.55, 114.0])
     assert sum(x["qty"] for x in out["effective_tp_levels"]) == pytest.approx(100.0)
     assert len(posted) == 3  # one SL + exactly two TP orders
+    assert posted[0][3] == "MARK_PRICE"
 
 
 def test_ensure_protection_refuses_second_sl_and_cleans_stale(monkeypatch):
