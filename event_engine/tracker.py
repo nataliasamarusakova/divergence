@@ -804,7 +804,7 @@ def _fetch_trade_fill_history(
             try:
                 response = get_fill_history(
                     symbol, start_ts, end_ts, order_id=order_id,
-                    page_index=page_index, page_size=1000, currency="USDT", timeout_sec=5.0,
+                    page_index=page_index, page_size=1000, timeout_sec=5.0,
                 )
             except Exception as exc:
                 return [], f"fill_history_exception_for_order:{order_id}:{exc}"
@@ -2861,7 +2861,7 @@ def _load_exchange_fill_evidence(
             try:
                 response = get_fill_history(
                     symbol, query_start, query_end, order_id=order_id,
-                    page_index=page_index, page_size=1000, currency="USDT", timeout_sec=5.0,
+                    page_index=page_index, page_size=1000, timeout_sec=5.0,
                 )
                 request_count += 1
             except Exception as exc:
@@ -2951,7 +2951,9 @@ def _get_income_history_for_symbol(
         }
     if isinstance(primary, dict) and primary.get("status") == "ok" and primary.get("complete") is True:
         return primary
-    if not is_income_history_null_data_shape(primary):
+    primary_error = str(primary.get("error") or "") if isinstance(primary, dict) else ""
+    primary_timed_out = "ReadTimeout" in primary_error or "Timeout" in primary_error
+    if not is_income_history_null_data_shape(primary) and not primary_timed_out:
         return primary if isinstance(primary, dict) else {
             "status": "error", "complete": False, "records": [],
             "error": "income_history_invalid_response",
@@ -2971,6 +2973,7 @@ def _get_income_history_for_symbol(
         filtered = filter_income_history_by_symbol(account_wide, symbol)
         if filtered.get("status") == "ok" and filtered.get("complete") is True:
             filtered["fallback_from_symbol_query"] = primary.get("error")
+            filtered["fallback_reason"] = "SYMBOL_QUERY_TIMEOUT" if primary_timed_out else "SYMBOL_QUERY_NULL_DATA"
             return filtered
         return {
             **filtered,
@@ -2987,6 +2990,51 @@ def _get_income_history_for_symbol(
         ) if isinstance(account_wide, dict) and account_wide.get(key) is not None
     }
     return result
+
+
+def _recover_order_commissions(symbol: str, order_ids: set[str]) -> tuple[float | None, list[dict], str | None]:
+    """Recover signed USDT fees from complete terminal order snapshots only."""
+    if not order_ids:
+        return None, [], "abandon:journal_missing_order_ids_for_commission_fallback"
+    contract = get_contract(symbol) or {}
+    contract_currency = str(contract.get("currency") or "").strip().upper()
+    details: list[dict] = []
+    total = 0.0
+    for order_id in sorted({str(x).strip() for x in order_ids if str(x).strip()}):
+        try:
+            info = get_order(symbol, order_id)
+        except Exception as exc:
+            return None, details, f"order_commission_lookup_exception:{order_id}:{type(exc).__name__}"
+        if not isinstance(info, dict) or str(info.get("status") or "").lower() != "ok":
+            return None, details, f"order_commission_lookup_unavailable:{order_id}"
+        if str(info.get("order_id") or "") != order_id:
+            return None, details, f"order_commission_identity_mismatch:{order_id}"
+        status = str(info.get("order_status") or "").upper()
+        executed_qty = _safe_float(info.get("executed_qty"), float("nan"))
+        raw = info.get("raw_order") if isinstance(info.get("raw_order"), dict) else {}
+        if status in {"CANCELED", "EXPIRED", "REJECTED"} and math.isfinite(executed_qty) and executed_qty == 0:
+            details.append({"order_id": order_id, "status": status, "commission": 0.0, "fee_asset": None})
+            continue
+        if status != "FILLED" or not math.isfinite(executed_qty) or executed_qty <= 0:
+            return None, details, f"order_commission_order_not_terminal_filled:{order_id}:{status}"
+        raw_commission = raw.get("commission")
+        if raw_commission in (None, ""):
+            return None, details, f"raw_order_commission_missing:{order_id}"
+        try:
+            commission = float(raw_commission)
+        except (TypeError, ValueError, OverflowError):
+            return None, details, f"raw_order_commission_invalid:{order_id}"
+        if not math.isfinite(commission):
+            return None, details, f"raw_order_commission_non_finite:{order_id}"
+        explicit_asset = str(raw.get("commissionAsset") or raw.get("feeAsset") or "").strip().upper()
+        fee_asset = explicit_asset or contract_currency
+        if fee_asset != "USDT":
+            return None, details, f"raw_order_commission_asset_unverified_or_non_usdt:{order_id}:{fee_asset or 'UNKNOWN'}"
+        total += commission
+        details.append({"order_id": order_id, "status": status, "executed_qty": executed_qty,
+                        "commission": commission, "fee_asset": fee_asset,
+                        "asset_source": "ORDER_FIELD" if explicit_asset else "CONTRACT_CURRENCY"})
+    return total, details, None
 
 
 def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6) -> int:
@@ -3168,8 +3216,34 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
             symbol, direction, query_start, query_end, entry_order_id, order_ids,
         )
         if fill_error:
+            if fill_error.startswith("abandon:"):
+                fee_total, fee_details, fee_error = None, [], fill_error
+            else:
+                fee_total, fee_details, fee_error = _recover_order_commissions(symbol, order_ids)
             updated = dict(record)
             attempts = int(_safe_float(recovery.get("attempts"), 0.0)) + 1
+            if fee_total is not None and fee_error is None:
+                updated.update({
+                    "realized_pnl_usdt": None,
+                    "realized_pnl_usdt_source": "UNKNOWN_FILL_HISTORY_UNAVAILABLE",
+                    "fees_usdt": fee_total,
+                    "fees_usdt_source": "BINGX_TERMINAL_RAW_ORDER_COMMISSION_USDT",
+                    "funding_usdt": None, "funding_usdt_source": "UNKNOWN_INCOME_HISTORY_UNAVAILABLE",
+                    "net_pnl_usdt": None, "net_pnl_usdt_source": "UNKNOWN_GROSS_AND_FUNDING",
+                    "pnl_costs_status": "FEES_RECOVERED_GROSS_AND_FUNDING_UNKNOWN",
+                    "net_pnl_attribution_status": "FEES_ONLY_ORDER_LEVEL_COMMISSION",
+                    "cashflow_recovery": {
+                        "status": "ABANDONED_MAX_ATTEMPTS_FEES_ONLY" if attempts >= 40 else "FEES_RECOVERED_INCOME_PENDING",
+                        "attempts": attempts, "last_attempt_ts": now_ms,
+                        "next_retry_ts": None if attempts >= 40 else now_ms + 30*60*1000,
+                        "resolved_entry_order_id": resolved_entry_order_id,
+                        "raw_order_commission_orders": fee_details,
+                        "last_error": fill_error,
+                    },
+                })
+                replacements[index] = json.dumps(json_safe(updated), ensure_ascii=False, allow_nan=False) + "\n"
+                log.warning("[TRACKER_CASHFLOW] Trade=%s fees recovered from terminal order commissions only; gross/funding remain unknown: %s", event_id, fill_error)
+                continue
             terminal = fill_error.startswith("abandon:") or attempts >= 40
             delay_ms = min(6 * 60 * 60 * 1000, 30 * 60 * 1000 * (2 ** min(attempts - 1, 4)))
             updated["fees_usdt"] = None
@@ -3350,6 +3424,222 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
                 pass
     return recovered
 
+def resolve_entry_order_pending() -> dict[str, int]:
+    """Resolve durable entry quarantines only when exchange and journal evidence agree.
+
+    Historical POST acknowledgements are not treated as fills by themselves. A
+    quarantine is linked to an already journaled RECON trade only after the
+    order identity is absent, the directional position is authoritative, and
+    the existing RECON lifecycle/protection matches the live state.
+    """
+    trades = _load_active_trades()
+    pending = [(str(k), v) for k, v in trades.items()
+               if isinstance(v, dict) and v.get("entry_order_resolution_pending")]
+    if not pending:
+        return {"checked": 0, "resolved": 0, "retained": 0}
+
+    # Credential-free unit tests and offline tooling must never trigger a live
+    # exchange lookup while inspecting a quarantine. Production resolves only
+    # when the signed API client is configured.
+    from event_engine import bingx as bingx_client
+    if not bingx_client.API_KEY or not bingx_client.SECRET_KEY:
+        return {"checked": len(pending), "resolved": 0, "retained": len(pending)}
+
+    journal: list[dict] = []
+    if TRADES_PATH.exists():
+        try:
+            with TRADES_PATH.open("r", encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(item, dict):
+                        journal.append(item)
+        except OSError as exc:
+            log.error("[ENTRY_RESOLUTION] Cannot read trade journal; retaining all quarantines: %s", exc)
+            return {"checked": len(pending), "resolved": 0, "retained": len(pending)}
+
+    resolved = 0
+    for quarantine_id, quarantine in pending:
+        symbol = str(quarantine.get("symbol") or "").upper()
+        direction = str(quarantine.get("direction") or "").upper()
+        order_id = str(quarantine.get("entry_order_id") or "").strip()
+        client_id = str(quarantine.get("entry_client_order_id") or "").strip()
+        source_event_id = str(quarantine.get("entry_order_resolution_source_event_id") or "").strip()
+        if not symbol or direction not in {"LONG", "SHORT"} or not order_id or not client_id or not source_event_id:
+            continue
+
+        try:
+            order_state = get_order(symbol, order_id)
+        except Exception as exc:
+            order_state = {"status": "error", "error": type(exc).__name__}
+        if isinstance(order_state, dict) and order_state.get("status") == "absent" and int(_safe_float(order_state.get("code"), 0)) == 109421:
+            try:
+                client_state = get_order_by_client_order_id(symbol, client_id)
+            except Exception as exc:
+                client_state = {"status": "error", "error": type(exc).__name__}
+            if not isinstance(client_state, dict) or client_state.get("status") != "absent" or int(_safe_float(client_state.get("code"), 0)) != 109421:
+                continue
+        else:
+            continue
+
+        source_attempt = next((x for x in reversed(journal)
+                               if x.get("record_type") == "EXECUTION_ATTEMPT"
+                               and str(x.get("event_id") or "") == source_event_id), None)
+        open_result = ((source_attempt or {}).get("result") or {}).get("open_result") or {}
+        post_data = (open_result.get("response") or {}).get("data") or {}
+        post_order = post_data.get("order") if isinstance(post_data, dict) else None
+        post_order = post_order if isinstance(post_order, dict) else {}
+        source_post_status = str(post_order.get("status") or "").upper()
+        source_qty = abs(_safe_float(post_order.get("executedQty"), 0.0))
+        source_price = _safe_float(post_order.get("avgPrice"), 0.0)
+        recon_opens = [x for x in journal if x.get("record_type") == "TRADE_OPEN"
+                       and str(x.get("event_id") or "").startswith("RECON_")
+                       and str(x.get("symbol") or "").upper().replace("-USDT", "") == symbol.replace("-USDT", "")
+                       and str(x.get("direction") or "").upper() == direction]
+
+        # A terminal zero-fill can be retired only after both order identities
+        # are absent and two independent directional reads confirm no exposure.
+        if source_post_status in {"CANCELED", "EXPIRED", "REJECTED"} and source_qty == 0:
+            if any(str(x.get("source_event_id") or x.get("event_id") or "") == source_event_id
+                   for x in recon_opens):
+                continue
+            try:
+                first_position = get_position_directional(symbol, direction, close_connection=True)
+                if not isinstance(first_position, dict) or str(first_position.get("status") or "").lower() != "not_found":
+                    continue
+                time.sleep(0.15)
+                second_position = get_position_directional(symbol, direction, close_connection=True)
+            except Exception:
+                continue
+            if not isinstance(second_position, dict) or str(second_position.get("status") or "").lower() != "not_found":
+                continue
+            quarantine.update({
+                "entry_order_resolution_pending": False,
+                "entry_order_resolution_state": "RESOLVED_TERMINAL_ZERO_FILL",
+                "resolved_source_event_id": source_event_id,
+                "entry_order_resolution_ts": int(time.time() * 1000),
+                "closed": True, "close_cleanup_pending": False,
+                "close_cleanup_verified": True, "close_cleanup_last_error": None,
+            })
+            resolved += 1
+            continue
+
+        if source_post_status != "FILLED" or source_qty <= 0 or source_price <= 0:
+            continue
+
+        try:
+            position = get_position_directional(symbol, direction, close_connection=True)
+        except Exception as exc:
+            position = {"status": "error", "error": type(exc).__name__}
+        if not isinstance(position, dict):
+            continue
+        position_status = str(position.get("status") or "").lower()
+
+        if position_status == "found":
+            live_qty = abs(_safe_float(position.get("positionAmt"), 0.0))
+            live_price = _safe_float(position.get("avgPrice") or position.get("entryPrice"), 0.0)
+            if (live_qty <= 0 or live_price <= 0
+                    or abs(live_qty-source_qty) > max(1e-8, source_qty*0.01)
+                    or abs(live_price-source_price) > max(1e-8, source_price*0.002)):
+                continue
+            matched = None
+            for recon in reversed(recon_opens):
+                recon_qty = abs(_safe_float((recon.get("execution") or {}).get("actual_qty"), 0.0))
+                recon_price = _safe_float((recon.get("execution") or {}).get("actual_entry_price"), 0.0)
+                if (recon_qty > 0 and recon_price > 0
+                        and abs(recon_qty-live_qty) <= max(1e-8, live_qty*0.01)
+                        and abs(recon_price-live_price) <= max(1e-8, live_price*0.002)):
+                    candidate = trades.get(str(recon.get("event_id")))
+                    if isinstance(candidate, dict) and not candidate.get("closed") and _safe_float(candidate.get("remaining_qty"), 0.0) > 0:
+                        matched = (str(recon.get("event_id")), candidate)
+                        break
+            if not matched:
+                continue
+            try:
+                protection = get_open_protection_directional(symbol, direction)
+            except Exception:
+                continue
+            if (not isinstance(protection, dict) or protection.get("status") != "ok"
+                    or not protection.get("sl_orders")):
+                continue
+            recon_event_id, recon_trade = matched
+            expected_sl_id = str(((recon_trade.get("sl_order") or {}).get("order_id")) or "")
+            live_sl_ids = {str(item.get("orderId") or item.get("order_id") or "")
+                           for item in protection.get("sl_orders", []) if isinstance(item, dict)}
+            live_tp_ids = {str(item.get("orderId") or item.get("order_id") or "")
+                           for item in protection.get("tp_orders", []) if isinstance(item, dict)}
+            hit_legs = {str(x).lower() for x in (recon_trade.get("hit_legs") or [])}
+            be_activated = bool(recon_trade.get("be_activated"))
+            expected_active_tp_ids: set[str] = set()
+            for tp_index, item in enumerate(recon_trade.get("tp_orders") or []):
+                if not isinstance(item, dict):
+                    continue
+                leg = str(item.get("leg") or f"tp{tp_index + 1}").lower()
+                tp_id = str(item.get("order_id") or item.get("orderId") or "")
+                if tp_id and leg not in hit_legs:
+                    expected_active_tp_ids.add(tp_id)
+            valid_tp_state = (
+                len(live_tp_ids) >= 1
+                and bool(expected_active_tp_ids)
+                and expected_active_tp_ids.issubset(live_tp_ids)
+            ) or (be_activated and not expected_active_tp_ids and len(live_tp_ids) == 0)
+            if (len(protection.get("sl_orders") or []) != 1 or not valid_tp_state
+                    or (expected_sl_id and expected_sl_id not in live_sl_ids)):
+                continue
+            quarantine.update({
+                "entry_order_resolution_pending": False, "entry_order_resolution_state": "RESOLVED_LINKED_TO_RECON",
+                "resolved_recon_event_id": recon_event_id, "resolved_source_event_id": source_event_id,
+                "entry_order_resolution_ts": int(time.time()*1000), "closed": True,
+                "close_cleanup_pending": False, "close_cleanup_verified": True,
+                "close_cleanup_last_error": None,
+            })
+            resolved += 1
+            continue
+
+        if position_status == "not_found":
+            time.sleep(0.15)
+            try:
+                confirm_position = get_position_directional(symbol, direction, close_connection=True)
+            except Exception:
+                continue
+            if not isinstance(confirm_position, dict) or str(confirm_position.get("status") or "").lower() != "not_found":
+                continue
+            # Require source POST evidence to match the historical RECON fill;
+            # symbol/side alone is not a safe identity key.
+            closed_ids = {str(x.get("event_id")) for x in journal if x.get("record_type") == "TRADE_CLOSE"}
+            matched_recon = None
+            if source_qty > 0 and source_price > 0:
+                for recon in reversed(recon_opens):
+                    rid = str(recon.get("event_id") or "")
+                    recon_qty = abs(_safe_float((recon.get("execution") or {}).get("actual_qty"), 0.0))
+                    recon_price = _safe_float((recon.get("execution") or {}).get("actual_entry_price"), 0.0)
+                    if (rid in closed_ids and recon_qty > 0 and recon_price > 0
+                            and abs(recon_qty-source_qty) <= max(1e-8, source_qty*0.01)
+                            and abs(recon_price-source_price) <= max(1e-8, source_price*0.002)):
+                        matched_recon = rid
+                        break
+            if not matched_recon:
+                continue
+            quarantine.update({
+                "entry_order_resolution_pending": False, "entry_order_resolution_state": "RESOLVED_HISTORICAL_RECON_CLOSED",
+                "resolved_recon_event_id": matched_recon, "resolved_source_event_id": source_event_id,
+                "entry_order_resolution_ts": int(time.time()*1000), "closed": True,
+                "close_cleanup_pending": False, "close_cleanup_verified": True,
+                "close_cleanup_last_error": None,
+            })
+            resolved += 1
+
+    if resolved:
+        _save_active_trades(trades)
+    retained = len(pending) - resolved
+    log.info("[ENTRY_RESOLUTION] checked=%d resolved=%d retained=%d", len(pending), resolved, retained)
+    return {"checked": len(pending), "resolved": resolved, "retained": retained}
+
+
 def update_active_trades() -> None:
     # Reconcile historical DATA_ERROR closes even when no positions remain open.
     # Prefer exact fill history; use exact terminal order snapshots only when all
@@ -3364,6 +3654,10 @@ def update_active_trades() -> None:
     except Exception as exc:
         log.error("[TRACKER_CASHFLOW] Account-income recovery failed safely: %s", exc)
     _retry_pending_notifications()
+    try:
+        resolve_entry_order_pending()
+    except Exception as exc:
+        log.error("[ENTRY_RESOLUTION] Pending entry resolution failed safely: %s", exc)
     trades = _load_active_trades()
     if not trades:
         return
@@ -3568,6 +3862,10 @@ def update_active_trades() -> None:
 
             pos_amt = abs(_safe_float(pos.get("positionAmt"))) if pos_status == "found" else 0.0
             if pos_status == "found":
+                if trade.get("position_state_alert_pending") or trade.get("position_state_last_error"):
+                    trade["position_state_alert_pending"] = False
+                    trade.pop("position_state_last_error", None)
+                    trade["position_state_alert_recovered_ts"] = now_ms
                 if _clear_reappeared_exit_fill_pending(trade, now_ms):
                     log.info(
                         "[TRACKER] Position reappeared for %s %s; cleared stale pending exit-evidence marker.",

@@ -47,6 +47,7 @@ SECRET_KEY = os.environ.get("BINGX_SECRET_KEY", "").strip()
 BASE_URL = os.environ.get("BINGX_BASE_URL", "https://open-api-vst.bingx.com").rstrip("/")
 MARGIN_USDT = float(os.environ.get("BINGX_MARGIN_USDT", "1"))
 REQUIRE_MULTI_TP = os.environ.get("REQUIRE_MULTI_TP", os.environ.get("REJECT_SINGLE_TP", "false")).strip().lower() == "true"
+MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "1.05")))
 LEVERAGE = int(os.environ.get("BINGX_LEVERAGE", "10"))
 MAX_LEVERAGE = int(os.environ.get("BINGX_MAX_LEVERAGE", "10"))
 
@@ -76,7 +77,92 @@ FILL_HISTORY_PATH = "/openApi/swap/v2/trade/fillHistory"
 INCOME_HISTORY_PATH = "/openApi/swap/v2/user/income"
 # BingX can return temporary service-busy errors inside an HTTP-200 envelope.
 # Automatic replay is permitted only for signed GET requests, never order writes.
-TRANSIENT_READ_API_CODES = frozenset({100500, 100503, 109500, 110500})
+TRANSIENT_READ_API_CODES = frozenset({100500, 100503, 110500})
+
+# 109500 is not a generic "retry now" error. BingX may attach an absolute
+# unblock timestamp; keep independent per-endpoint-class deadlines so a busy
+# cashflow/openOrders endpoint cannot suppress positions, order lookups, or protection.
+_109500_READ_COOLDOWNS: dict[str, dict[str, Any]] = {}
+_109500_COOLDOWNS_LOADED = False
+_109500_COOLDOWN_STATE_PATH = Path(os.environ.get(
+    "BINGX_109500_COOLDOWN_STATE_PATH", str(DATA_DIR / "bingx_109500_read_cooldowns.json")
+))
+
+def _load_109500_read_cooldowns() -> None:
+    global _109500_COOLDOWNS_LOADED
+    if _109500_COOLDOWNS_LOADED:
+        return
+    _109500_COOLDOWNS_LOADED = True
+    try:
+        if _109500_COOLDOWN_STATE_PATH.exists():
+            state = json.loads(_109500_COOLDOWN_STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(state, dict) and state.get("base_url", BASE_URL) == BASE_URL:
+                rows = state.get("classes")
+                if isinstance(rows, dict):
+                    for key in ("positions", "protection", "order_lookup", "cashflow", "general"):
+                        value = rows.get(key)
+                        if isinstance(value, dict):
+                            _109500_READ_COOLDOWNS[key] = {
+                                "count": max(0, int(_safe_float(value.get("count"), 0))),
+                                "until_ms": max(0, int(_safe_float(value.get("until_ms"), 0))),
+                                "reason": str(value.get("reason") or "")[:300],
+                            }
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        log.warning("[BINGX] Could not load persisted 109500 endpoint-class cooldown state")
+
+def _persist_109500_read_cooldowns() -> None:
+    try:
+        path = _109500_COOLDOWN_STATE_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"base_url": BASE_URL, "classes": _109500_READ_COOLDOWNS}, ensure_ascii=False, indent=2)
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        log.warning("[BINGX] Could not persist 109500 endpoint-class cooldown state: %s", exc)
+
+def _read_api_class(path: str) -> str:
+    if path == POSITION_PATH:
+        return "positions"
+    if path == OPEN_ORDERS_PATH:
+        return "protection"
+    if path == ORDER_PATH:
+        return "order_lookup"
+    if path in {INCOME_HISTORY_PATH, FILL_HISTORY_PATH}:
+        return "cashflow"
+    return "general"
+
+def _retry_after_timestamp_ms(message: Any) -> int | None:
+    match = re.search(r"can\s+retry\s+after\s+time\s*:\s*(\d{10,})", str(message or ""), re.IGNORECASE)
+    if not match:
+        return None
+    try:
+        value = int(match.group(1))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if value < 100_000_000_000:
+        value *= 1000
+    return value if value > 0 else None
+
+def _record_109500_read_failure(api_class: str, message: Any) -> int:
+    now_ms = int(time.time() * 1000)
+    state = _109500_READ_COOLDOWNS.setdefault(api_class, {"count": 0, "until_ms": 0, "reason": ""})
+    state["count"] = int(state.get("count", 0)) + 1
+    server_deadline = _retry_after_timestamp_ms(message)
+    fallback_delay_ms = min(60_000, 1_000 * (2 ** min(state["count"] - 1, 6)))
+    deadline = max(now_ms + 250, server_deadline or (now_ms + fallback_delay_ms))
+    state["until_ms"] = deadline
+    state["reason"] = str(message or "BingX 109500 service busy")[:300]
+    _persist_109500_read_cooldowns()
+    return deadline
+
+def _clear_109500_read_failure(api_class: str) -> None:
+    if _109500_READ_COOLDOWNS.pop(api_class, None) is not None:
+        _persist_109500_read_cooldowns()
+
 POSITION_MODE_PATH = "/openApi/swap/v1/positionSide/dual"
 POSITION_MODE = os.environ.get("BINGX_POSITION_MODE", "HEDGE").strip().upper()
 
@@ -332,6 +418,29 @@ def _request(
                 "cooldown_reason": reason,
             }
 
+    api_class = _read_api_class(path) if signed and method.upper() == "GET" else None
+    if api_class:
+        _load_109500_read_cooldowns()
+        cooldown_state = _109500_READ_COOLDOWNS.get(api_class)
+        if isinstance(cooldown_state, dict):
+            until_ms = int(cooldown_state.get("until_ms", 0) or 0)
+            now_ms = int(time.time() * 1000)
+            if until_ms > now_ms:
+                if isinstance(response_metadata, dict):
+                    response_metadata.clear()
+                    response_metadata.update({
+                        "http_status": None, "endpoint": path, "method": method.upper(),
+                        "transport": "local_109500_cooldown", "local_cooldown": True,
+                        "api_class": api_class, "retry_after_ms": until_ms,
+                    })
+                return {
+                    "code": 109500, "msg": "local endpoint-class cooldown active",
+                    "retry_after_ms": until_ms, "local_cooldown": True,
+                    "api_class": api_class, "cooldown_reason": cooldown_state.get("reason"),
+                }
+            # Deadline elapsed: permit exactly one normal request as the probe.
+            cooldown_state["until_ms"] = 0
+
     base_params = dict(params or {})
     try:
         request_timeout = float(timeout_sec) if timeout_sec is not None else float(os.environ.get("BINGX_HTTP_TIMEOUT_SEC", "10"))
@@ -523,6 +632,21 @@ def _request(
             code = int(payload.get("code"))
         except (TypeError, ValueError, AttributeError):
             code = None
+
+        if signed and method.upper() == "GET" and is_http_success and code == 109500:
+            retry_after_ms = _record_109500_read_failure(api_class or "general", payload.get("msg"))
+            payload = dict(payload)
+            payload.update({"retry_after_ms": retry_after_ms, "rate_limited": True, "api_class": api_class or "general"})
+            if isinstance(response_metadata, dict):
+                response_metadata.update({
+                    "rate_limited": True, "api_class": api_class or "general",
+                    "retry_after_ms": retry_after_ms, "transient_api_retry_count": 0,
+                    "transient_api_retry_codes": [109500],
+                })
+            return payload
+
+        if signed and method.upper() == "GET" and is_http_success and code == 0 and api_class:
+            _clear_109500_read_failure(api_class)
 
         if (
             signed_retryable_get
@@ -1543,7 +1667,16 @@ def get_fill_history(
     try:
         resp = _request("GET", FILL_HISTORY_PATH, params, signed=True, timeout_sec=timeout_sec, retryable=True)
     except Exception as exc:
-        return {"status": "error", "error": f"request_exception:{exc}", "fills": []}
+        return {"status": "error", "error": f"request_exception:{type(exc).__name__}", "fills": []}
+    # Some BingX VST environments reject the optional currency filter. Retry
+    # once without that parameter; never infer a missing row fee asset from it.
+    if isinstance(resp, dict) and str(resp.get("code")) == "109400" and "currency" in params:
+        params.pop("currency", None)
+        requested_currency = ""
+        try:
+            resp = _request("GET", FILL_HISTORY_PATH, params, signed=True, timeout_sec=timeout_sec, retryable=True)
+        except Exception as exc:
+            return {"status": "error", "error": f"request_exception_without_currency:{type(exc).__name__}", "fills": []}
     if not isinstance(resp, dict) or resp.get("code") not in (0, "0"):
         error = resp.get("msg", resp) if isinstance(resp, dict) else resp
         return {
@@ -1611,10 +1744,10 @@ def get_fill_history(
         ))
         price = first_number(row, ("price", "tradePrice", "fillPrice", "avgPrice", "dealPrice"))
         reported_fee_asset = first_text(row, ("feeAsset", "commissionAsset", "feeCurrency", "currency", "asset")).upper()
-        # Official fillHistory rows may expose `fee` without a per-row asset
-        # field. Treat it as the requested settlement currency only when the
-        # caller explicitly filtered the endpoint by that currency.
-        normalized_fee_asset = reported_fee_asset or requested_currency or None
+        # Never infer the commission asset from a query filter: VST gateways
+        # may reject that filter, and fee currency must be explicit or verified
+        # separately from contract metadata.
+        normalized_fee_asset = reported_fee_asset or None
         fills.append({
             "trade_id": first_text(row, ("tradeId", "tradeID", "trade_id", "fillId", "fillID", "fill_id", "id")),
             "order_id": first_text(row, ("orderId", "orderID", "order_id")),
@@ -1960,6 +2093,8 @@ def _resolve_submitted_market_entry_order(
     *,
     order_id: str | None = None,
     client_order_id: str,
+    post_response: dict | None = None,
+    pre_entry_position_absent: bool = False,
 ) -> dict:
     """Resolve a submitted MARKET entry to a terminal exchange order state.
 
@@ -1977,6 +2112,51 @@ def _resolve_submitted_market_entry_order(
         )
     except Exception as exc:
         queried = {"status": "error", "error": f"order_lookup_exception:{type(exc).__name__}:{exc}"}
+
+    # BingX may acknowledge a MARKET order as FILLED while the first orderId
+    # lookup briefly returns 109421. Retry the *same* identity via clientOrderId
+    # before considering a position-based fallback; never replay the POST.
+    if isinstance(queried, dict) and queried.get("status") == "absent" and int(_safe_float(queried.get("code"), 0)) == 109421 and requested_order_id:
+        time.sleep(0.2)
+        try:
+            client_lookup = get_order_by_client_order_id(symbol, client_order_id)
+        except Exception as exc:
+            client_lookup = {"status": "error", "error": f"client_order_lookup_exception:{type(exc).__name__}"}
+        if isinstance(client_lookup, dict) and client_lookup.get("status") == "ok":
+            queried = client_lookup
+        elif isinstance(client_lookup, dict) and client_lookup.get("status") == "absent" and int(_safe_float(client_lookup.get("code"), 0)) == 109421:
+            post_data = (post_response or {}).get("data") if isinstance(post_response, dict) else None
+            post_order = post_data.get("order") if isinstance(post_data, dict) else None
+            post_order = post_order if isinstance(post_order, dict) else (post_data if isinstance(post_data, dict) else {})
+            post_status = str(post_order.get("status") or "").upper()
+            post_qty = _safe_float(post_order.get("executedQty") or post_order.get("cumQty"), 0.0)
+            post_avg = _safe_float(post_order.get("avgPrice") or post_order.get("avgFillPrice"), 0.0)
+            if pre_entry_position_absent and post_status == "FILLED" and math.isfinite(post_qty) and post_qty > 0:
+                time.sleep(0.25)
+                try:
+                    position_snapshot = get_position_directional(symbol, str(direction).upper(), close_connection=True)
+                except Exception as exc:
+                    position_snapshot = {"status": "error", "error": f"post_ack_position_lookup_exception:{type(exc).__name__}"}
+                if isinstance(position_snapshot, dict) and str(position_snapshot.get("status", "")).lower() == "found":
+                    position_qty = abs(_safe_float(position_snapshot.get("positionAmt"), 0.0))
+                    position_avg = _safe_float(position_snapshot.get("avgPrice") or position_snapshot.get("entryPrice"), 0.0)
+                    qty_tolerance = max(1e-8, post_qty * 0.01)
+                    if (math.isfinite(position_qty) and position_qty > 0
+                            and abs(position_qty - post_qty) <= qty_tolerance
+                            and math.isfinite(position_avg) and position_avg > 0):
+                        return {
+                            "resolution": "filled", "order_id": requested_order_id,
+                            "client_order_id": client_order_id, "order_status": "FILLED",
+                            "executed_qty": position_qty, "avg_price": post_avg or position_avg,
+                            "order_lookup": {"status": "absent", "code": 109421, "fallback": "post_filled_position_confirmed", "client_lookup": client_lookup},
+                            "position_snapshot": position_snapshot,
+                            "fill_confirmation_source": "POST_FILLED_PLUS_DIRECTIONAL_POSITION",
+                        }
+            queried = {"status": "absent", "error": "order_not_found_by_order_id_or_client_order_id", "code": 109421,
+                       "order_id": requested_order_id, "client_order_id": client_order_id,
+                       "client_lookup": client_lookup}
+        else:
+            queried = client_lookup
 
     if not isinstance(queried, dict) or queried.get("status") != "ok":
         return {
@@ -2132,10 +2312,86 @@ def _resolve_submitted_market_entry_order(
     }
 
 
-def open_market(symbol: str, direction: str, price: float, trade_id: str) -> dict:
+def preflight_market_entry(
+    symbol: str, direction: str, tp_levels: list[dict], stop_loss_pct: float,
+    *, min_effective_weighted_rr: float | None = None, sizing_price: float | None = None,
+) -> dict[str, Any]:
+    """Size a new entry and prove its two TP legs are executable before MARKET."""
+    bx = to_bx_symbol(symbol)
+    contract = get_contract(symbol) or {}
+    if not bx or not contract_exists(symbol):
+        return {"status": "rejected", "error": "contract_unavailable", "symbol": bx}
+    try:
+        precision = int(contract.get("quantityPrecision") or 0)
+        min_qty = float(contract.get("tradeMinQuantity") or contract.get("minQty") or 0)
+        min_notional = float(contract.get("tradeMinUSDT") or contract.get("minNotional") or contract.get("minSizeUsd") or 0)
+        max_leverage = int(contract.get("maxShortLeverage" if str(direction).upper() == "SHORT" else "maxLongLeverage") or contract.get("maxLeverage") or MAX_LEVERAGE)
+    except (TypeError, ValueError, OverflowError) as exc:
+        return {"status": "rejected", "error": f"invalid_contract_parameters:{exc}", "symbol": bx}
+    if precision < 0 or min_qty < 0 or min_notional < 0:
+        return {"status": "rejected", "error": "invalid_contract_minimums_or_precision", "symbol": bx}
+    sizing_price = sizing_price if sizing_price is not None else _current_close_price(symbol)
+    if sizing_price is None or not math.isfinite(float(sizing_price)) or float(sizing_price) <= 0:
+        return {"status": "rejected", "error": "live_sizing_price_unavailable", "symbol": bx}
+    leverage = min(LEVERAGE, MAX_LEVERAGE, max_leverage)
+    raw_qty = (MARGIN_USDT * leverage) / max(float(sizing_price), 1e-12)
+    step = Decimal(1).scaleb(-precision)
+    qty = float(Decimal(str(raw_qty)).quantize(step, rounding=ROUND_DOWN))
+    metadata = {
+        "quantityPrecision": contract.get("quantityPrecision"),
+        "tradeMinQuantity": contract.get("tradeMinQuantity"),
+        "size": contract.get("size"),
+        "tradeMinUSDT": contract.get("tradeMinUSDT"),
+    }
+    base = {"symbol": bx, "contract_metadata": metadata, "qty": qty,
+            "sizing_price": float(sizing_price), "leverage": leverage,
+            "min_qty": min_qty, "min_notional": min_notional,
+            "notional_usdt": qty * float(sizing_price), "quantity_precision": precision}
+    if qty <= 0 or qty + 1e-12 < min_qty:
+        return {"status": "rejected", **base, "error": f"qty={qty} below tradeMinQuantity={min_qty}"}
+    if min_notional > 0 and qty * float(sizing_price) + 1e-12 < min_notional:
+        return {"status": "rejected", **base, "error": f"notional={qty*float(sizing_price):.8g} below tradeMinUSDT={min_notional:.8g}"}
+    levels = [dict(x) for x in tp_levels if isinstance(x, dict)]
+    if REQUIRE_MULTI_TP and len(levels) != 2:
+        return {"status": "rejected", **base, "error": f"REQUIRE_MULTI_TP requires exactly 2 TP levels; got {len(levels)}"}
+    try:
+        quantities = _allocate_tp_quantities(
+            position_qty=qty, precision=precision, min_qty=min_qty,
+            fractions=[float(x.get("close_fraction", 0)) for x in levels],
+        )
+        effective_levels = [
+            {"leg": str(level.get("leg") or f"tp{i+1}"), "pnl_pct": float(level.get("pnl_pct", 0)),
+             "close_fraction": q / qty, "qty": q}
+            for i, (level, q) in enumerate(zip(levels, quantities))
+        ]
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        return {"status": "rejected", **base, "error": f"two_tp_preflight_failed:{exc}"}
+    effective_rr = _effective_weighted_rr(effective_levels, float(stop_loss_pct))
+    rr_floor = _safe_float(min_effective_weighted_rr, MIN_EFFECTIVE_WEIGHTED_RR) if min_effective_weighted_rr is not None else MIN_EFFECTIVE_WEIGHTED_RR
+    # 0.01 RR tolerance accounts only for the final precision step; it does not
+    # permit switching to a single TP or changing the target ladder.
+    if rr_floor > 0 and (effective_rr is None or effective_rr + 0.01 < rr_floor):
+        return {"status": "rejected", **base, "tp_quantities": quantities,
+                "effective_weighted_rr": effective_rr, "minimum_effective_weighted_rr": rr_floor,
+                "error": "effective_weighted_rr_below_preflight_floor"}
+    return {"status": "ok", **base, "tp_quantities": quantities,
+            "effective_tp_levels": effective_levels, "effective_weighted_rr": effective_rr,
+            "minimum_effective_weighted_rr": rr_floor}
+
+
+def open_market(symbol: str, direction: str, price: float, trade_id: str, *, pre_entry_position_absent: bool = False, preflight_result: dict | None = None) -> dict:
     direction = str(direction).upper()
     if direction not in {"LONG", "SHORT"}:
         return {"status": "error", "error": f"invalid direction={direction}"}
+    if REQUIRE_MULTI_TP:
+        if (not isinstance(preflight_result, dict) or preflight_result.get("status") != "ok"
+                or len(preflight_result.get("tp_quantities") or []) != 2):
+            return {"status": "error", "error": "required_two_tp_preflight_missing_or_invalid", "symbol": symbol}
+        rr_value = _safe_float(preflight_result.get("effective_weighted_rr"), 0.0)
+        rr_floor = _safe_float(preflight_result.get("minimum_effective_weighted_rr"), 0.0)
+        if rr_floor > 0 and (rr_value <= 0 or rr_value + 0.01 < rr_floor):
+            return {"status": "error", "error": "effective_weighted_rr_below_preflight_floor", "symbol": symbol,
+                    "tp_preflight": preflight_result}
 
     bx = to_bx_symbol(symbol)
     if not bx:
@@ -2159,22 +2415,38 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str) -> dic
     except (TypeError, ValueError) as exc:
         return {"status": "error", "error": f"invalid contract parameters: {exc}", "symbol": bx}
 
-    sizing_price = _current_close_price(symbol)
-    if sizing_price is None or sizing_price <= 0:
-        return {"status": "error", "error": "live sizing price unavailable", "symbol": bx}
+    contract_metadata = {
+        "quantityPrecision": c.get("quantityPrecision"), "tradeMinQuantity": c.get("tradeMinQuantity"),
+        "size": c.get("size"), "tradeMinUSDT": c.get("tradeMinUSDT"),
+    }
+    if isinstance(preflight_result, dict):
+        if preflight_result.get("status") != "ok":
+            return {"status": "error", "error": str(preflight_result.get("error") or "TP preflight rejected"),
+                    "symbol": bx, "tp_preflight": preflight_result}
+        if (int(_safe_float(preflight_result.get("quantity_precision"), -1)) != prec
+                or abs(_safe_float(preflight_result.get("min_qty"), -1)-min_qty) > 1e-12
+                or abs(_safe_float(preflight_result.get("min_notional"), -1)-min_usdt) > 1e-12):
+            return {"status": "error", "error": "contract_metadata_changed_after_tp_preflight", "symbol": bx,
+                    "tp_preflight": preflight_result}
+        sizing_price = _safe_float(preflight_result.get("sizing_price"), 0.0)
+        qty = _safe_float(preflight_result.get("qty"), 0.0)
+        leverage = int(_safe_float(preflight_result.get("leverage"), 0))
+        if sizing_price <= 0 or qty <= 0 or leverage <= 0:
+            return {"status": "error", "error": "invalid_tp_preflight_result", "symbol": bx}
+    else:
+        sizing_price = _current_close_price(symbol)
+        if sizing_price is None or sizing_price <= 0:
+            return {"status": "error", "error": "live sizing price unavailable", "symbol": bx}
+        leverage = min(LEVERAGE, MAX_LEVERAGE, max_lev)
+        # Contract ``size`` remains informational; do not multiply base quantity by it.
+        target_notional_usdt = MARGIN_USDT * leverage
+        qty = target_notional_usdt / max(sizing_price, 1e-12)
+        q = Decimal(str(qty)).quantize(Decimal(1).scaleb(-prec), rounding=ROUND_DOWN)
+        qty = float(q)
 
-    leverage = min(LEVERAGE, MAX_LEVERAGE, max_lev)
-    # Swap order quantity is expressed in the base coin. Contract ``size`` is
-    # informational here; do not multiply quantity by undocumented legacy fields.
-    target_notional_usdt = MARGIN_USDT * leverage
-    qty = target_notional_usdt / max(sizing_price, 1e-12)
-    q = Decimal(str(qty)).quantize(Decimal(1).scaleb(-prec), rounding=ROUND_DOWN)
-    qty = float(q)
-
-    # TP count is selected after the confirmed fill from the actual position
-    # quantity. New entries use two TP legs when executable, otherwise the
-    # nearest supported target (TP1) is used for the full position quantity.
-    # No new position may install three TP orders.
+    # The preflight snapshot supplies the intended two-leg allocation. The
+    # confirmed fill is still checked independently by ensure_directional_protection;
+    # strict new-entry mode rolls back instead of downgrading to a single TP.
 
     if qty <= 0 or qty < min_qty:
         return {
@@ -2231,6 +2503,8 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str) -> dic
             "order_lookup": resolved.get("order_lookup"),
             "response": source_response,
             "open_attempt": open_attempt + 1,
+            "contract_metadata": contract_metadata,
+            "tp_preflight": preflight_result,
         }
         if idempotency:
             result["idempotency"] = idempotency
@@ -2283,6 +2557,8 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str) -> dic
         resolved = _resolve_submitted_market_entry_order(
             symbol, direction, order_id=str(ack_order_id) if ack_order_id else None,
             client_order_id=linked_client_order_id,
+            post_response=response if isinstance(response, dict) else None,
+            pre_entry_position_absent=pre_entry_position_absent,
         )
         resolution = str(resolved.get("resolution") or "unknown")
 
@@ -3946,6 +4222,7 @@ def ensure_directional_protection(
     symbol: str, direction: str, avg_price: float, qty: float,
     stop_loss_pct: float, tp_levels: list, trade_id: str | None = None,
     stop_loss_price: float | None = None,
+    require_two_tp: bool = False,
 ) -> dict:
     direction = str(direction).upper()
     if direction not in {"LONG", "SHORT"}:
@@ -4131,13 +4408,20 @@ def ensure_directional_protection(
             "emergency_close": rollback,
         }
 
-    # Adapt the two-TP profile to the confirmed exchange position size. New
-    # positions never receive three TP orders; if two legs are not executable,
-    # retain the nearest supported TP1 target for the full position rather than
-    # place invalid partial orders.
+    # Adapt the TP profile to the confirmed exchange position size. Legacy
+    # reconciliation retains its single-TP fallback; strict new-entry mode
+    # rejects that downgrade after the full-position SL has been installed.
     tp_levels_norm = _select_supported_tp_levels(
         tp_levels_norm, position_qty=position_qty, precision=precision, min_qty=min_qty
     )
+    if require_two_tp and len(tp_levels_norm) != 2:
+        return {
+            "status": "PROTECTION_FAILED", "symbol": symbol, "bx_symbol": bx_symbol,
+            "direction": direction, "avg_price": avg_price, "qty": position_qty,
+            "sl_result": sl_result, "tp_orders": [], "tp_repair_state": "not_attempted",
+            "tp_mode": "unavailable", "error": "post_fill_quantity_cannot_support_two_tp_legs",
+            "protection_audit": protection_audit,
+        }
     if not tp_levels_norm:
         return {
             "status": "PROTECTION_FAILED",
