@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797102990445,
+  "updated_ts": 1797103290630,
   "events": [
     {
       "event_id": "EVT_ED5BC41248FBDD98",
@@ -2042,6 +2042,62 @@
         "vwap": 5.629588495055234,
         "vwap_distance_pct": null,
         "engine": "DIVERGENCE",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_83678941CABC5957",
+      "symbol": "MON",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797055199999,
+        "pivot_2_ts": 1797098399999,
+        "detected_at_ts": 1797098399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.00654,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.00632,
+        "zone_high": 0.00632,
+        "zone_low": 0.00619,
+        "bos_level": 0.0064,
+        "ob_ts": 1797087599999,
+        "displacement_atr": 2.019423791007111,
+        "volume_ratio": 3.183531838834525,
+        "body_fraction": 0.8064516129032278,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B3DEC2DFDA66D3F7",
+      "symbol": "MON",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "BREAKOUT_MOMENTUM",
+      "timestamps": {
+        "pivot_1_ts": 1797101999999,
+        "pivot_2_ts": 1797101999999,
+        "detected_at_ts": 1797101999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.00677,
+        "donchian_high": 0.00658,
+        "donchian_low": 0.00617,
+        "breakout_atr": 1.3506857748927223,
+        "bb_width": 0.08666150741618257,
+        "bb_width_threshold": 0.06515412458783118,
+        "volume_ratio": 5.786283953568005,
+        "adx": 23.62807712979478,
+        "requires_retest": true,
+        "trigger_level": 0.00658,
+        "engine": "BREAKOUT_MOMENTUM",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
