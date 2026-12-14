@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797206199128,
+  "updated_ts": 1797206522277,
   "events": [
     {
       "event_id": "EVT_0B0AE2862C813DFF",
@@ -779,35 +779,6 @@
       }
     },
     {
-      "event_id": "EVT_11FBC89DFC64265D",
-      "symbol": "XPL",
-      "timeframe": "1h",
-      "direction": "SHORT",
-      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
-      "timestamps": {
-        "pivot_1_ts": 1797199199999,
-        "pivot_2_ts": 1797202799999,
-        "detected_at_ts": 1797202799999
-      },
-      "event_fact": {
-        "detection_close_price": 0.02664,
-        "swept_level": 0.028,
-        "sweep_depth_atr": 1.1697153346677152,
-        "reclaim_displacement_atr": 2.4103225078001373,
-        "rejection_wick_fraction": 0.3791469194312805,
-        "atr_reference": "previous_bar",
-        "atr_reference_ts": 1797199199999,
-        "lookback_bars": 20,
-        "volume_ratio": 9.797885818087034,
-        "trigger_level": 0.028,
-        "requires_retest": true,
-        "engine": "LIQUIDITY_SWEEP",
-        "requires_htf_context": true,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
-    {
       "event_id": "EVT_58E801571FE2B96D",
       "symbol": "XPL",
       "timeframe": "1h",
@@ -922,85 +893,836 @@
       }
     },
     {
-      "event_id": "EVT_AE7BC61FF30B965D",
-      "symbol": "INJ",
+      "event_id": "EVT_2E03E0D799DAAF16",
+      "symbol": "BTC",
       "timeframe": "1h",
-      "direction": "SHORT",
-      "event_type": "HIDDEN_BEARISH_OI",
+      "direction": "LONG",
+      "event_type": "MITIGATION_BLOCK_BULLISH",
       "timestamps": {
-        "pivot_1_ts": 1797145199999,
-        "pivot_2_ts": 1797195599999,
-        "detected_at_ts": 1797202799999
+        "pivot_1_ts": 1797069599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
       },
       "event_fact": {
-        "detection_close_price": 4.843,
-        "p1_price": 4.949,
-        "p2_price": 4.895,
-        "p1_indicator": 33400000.0,
-        "p2_indicator": 33500000.0,
-        "bars_between": 14,
-        "price_delta_atr": 1.1867637882394912,
-        "price_delta_pct": 1.0911295211153824,
-        "volume_ratio_20": 1.4373215051104928,
-        "volume_confirmation_enabled": true,
-        "vwap": 5.577920548174049,
-        "vwap_distance_pct": null,
-        "engine": "DIVERGENCE",
+        "detection_close_price": 47575.1,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 47544.3,
+        "zone_high": 47832.8,
+        "zone_low": 47516.8,
+        "origin_ts": 1797069599999,
+        "failure_swing_ts": 1797101999999,
+        "failure_swing_level": 47629.4,
+        "impulse_ts": 1797152399999,
+        "bos_ts": 1797152399999,
+        "structure_level": 47832.8,
+        "structure_pivot_ts": 1797069599999,
+        "displacement_atr": 1.2003424301394634,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
     },
     {
-      "event_id": "EVT_7A0A78308800130D",
-      "symbol": "INJ",
+      "event_id": "EVT_796585EDF5DE0D8F",
+      "symbol": "SOL",
       "timeframe": "1h",
       "direction": "SHORT",
-      "event_type": "HIDDEN_BEARISH_CMF",
+      "event_type": "MITIGATION_BLOCK_BEARISH",
       "timestamps": {
-        "pivot_1_ts": 1797145199999,
-        "pivot_2_ts": 1797195599999,
-        "detected_at_ts": 1797202799999
+        "pivot_1_ts": 1796979599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
       },
       "event_fact": {
-        "detection_close_price": 4.843,
-        "p1_price": 4.949,
-        "p2_price": 4.895,
-        "p1_indicator": -0.14592798379326333,
-        "p2_indicator": -0.07494279418044324,
-        "bars_between": 14,
-        "price_delta_atr": 1.1867637882394912,
-        "price_delta_pct": 1.0911295211153824,
-        "volume_ratio_20": 1.4373215051104928,
-        "volume_confirmation_enabled": true,
-        "vwap": 5.577920548174049,
-        "vwap_distance_pct": null,
-        "engine": "DIVERGENCE",
+        "detection_close_price": 57.43,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 57.63,
+        "zone_high": 57.73,
+        "zone_low": 56.6,
+        "origin_ts": 1796975999999,
+        "failure_swing_ts": 1796993999999,
+        "failure_swing_level": 57.58,
+        "impulse_ts": 1797001199999,
+        "bos_ts": 1797001199999,
+        "structure_level": 56.55,
+        "structure_pivot_ts": 1796979599999,
+        "displacement_atr": 1.4080001408468583,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
     },
     {
-      "event_id": "EVT_783BCE7A99C25644",
-      "symbol": "INJ",
+      "event_id": "EVT_F39646DC07ECDC08",
+      "symbol": "BTW",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 4.3518,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 4.2135,
+        "range_high": 4.4363,
+        "range_low": 4.2135,
+        "manipulation_depth_atr": 0.12833843555933344,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_942CB117769B58E4",
+      "symbol": "XRP",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "MITIGATION_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797087599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.7854,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.7836,
+        "zone_high": 0.7878,
+        "zone_low": 0.7836,
+        "origin_ts": 1797087599999,
+        "failure_swing_ts": 1797101999999,
+        "failure_swing_level": 0.7782,
+        "impulse_ts": 1797141599999,
+        "bos_ts": 1797141599999,
+        "structure_level": 0.7878,
+        "structure_pivot_ts": 1797087599999,
+        "displacement_atr": 1.2232770733330796,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_D7F3606A44A986A9",
+      "symbol": "NEAR",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 2.506,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 2.494,
+        "range_high": 2.525,
+        "range_low": 2.494,
+        "manipulation_depth_atr": 0.17459205406861636,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_FC28B42ED12462F5",
+      "symbol": "STRK",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03839,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.03866,
+        "range_high": 0.03866,
+        "range_low": 0.03813,
+        "manipulation_depth_atr": 0.4999612411402659,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_1F887DC9E7B5CC49",
+      "symbol": "1000PEPE",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "MITIGATION_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796975999999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.0036234,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.0036234,
+        "zone_high": 0.00363,
+        "zone_low": 0.0035561,
+        "origin_ts": 1796975999999,
+        "failure_swing_ts": 1797011999999,
+        "failure_swing_level": 0.0036709,
+        "impulse_ts": 1797101999999,
+        "bos_ts": 1797101999999,
+        "structure_level": 0.0035561,
+        "structure_pivot_ts": 1796975999999,
+        "displacement_atr": 1.6962696805141702,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_921EC84BE094DCF1",
+      "symbol": "FIGHT",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.037775,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.0375,
+        "range_high": 0.038383,
+        "range_low": 0.0375,
+        "manipulation_depth_atr": 0.31804219147432317,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_4E0073EB8C0E058C",
+      "symbol": "LTC",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 40.0,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 39.79,
+        "range_high": 40.17,
+        "range_low": 39.79,
+        "manipulation_depth_atr": 0.3045554044672136,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_037051F58D50F081",
+      "symbol": "ETC",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 4.944,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 4.938,
+        "range_high": 5.008,
+        "range_low": 4.938,
+        "manipulation_depth_atr": 0.4058897175450338,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_B61066E20A58C6D2",
+      "symbol": "SKYAI",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "MITIGATION_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797069599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.04798,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.04865,
+        "zone_high": 0.04876,
+        "zone_low": 0.04685,
+        "origin_ts": 1797065999999,
+        "failure_swing_ts": 1797091199999,
+        "failure_swing_level": 0.05387,
+        "impulse_ts": 1797130799999,
+        "bos_ts": 1797130799999,
+        "structure_level": 0.04671,
+        "structure_pivot_ts": 1797069599999,
+        "displacement_atr": 1.4498381160793998,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_4EBA434EC70AF366",
+      "symbol": "PUMP",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.00242,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.00241,
+        "range_high": 0.002435,
+        "range_low": 0.00241,
+        "manipulation_depth_atr": 0.6256575228594969,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_DAAA5481DAF9EDFE",
+      "symbol": "SUI",
       "timeframe": "1h",
       "direction": "SHORT",
       "event_type": "EMA_PULLBACK_CONTINUATION",
       "timestamps": {
-        "pivot_1_ts": 1797202799999,
-        "pivot_2_ts": 1797202799999,
-        "detected_at_ts": 1797202799999
+        "pivot_1_ts": 1797206399999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
       },
       "event_fact": {
-        "detection_close_price": 4.843,
-        "ema_fast": 4.859203692521586,
-        "ema_slow": 4.891750743503115,
-        "ema200": 5.124678505326772,
-        "body_atr": 0.7467653926160631,
-        "volume_ratio": 1.4373215051104928,
-        "trigger_level": 4.859203692521586,
+        "detection_close_price": 0.5772,
+        "ema_fast": 0.581978831259551,
+        "ema_slow": 0.5822409239705575,
+        "ema200": 0.5914997230051529,
+        "body_atr": 0.5432316258294212,
+        "volume_ratio": 1.0959011694522216,
+        "trigger_level": 0.581978831259551,
         "requires_retest": true,
         "engine": "EMA_PULLBACK",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_C900DFFDB735CF86",
+      "symbol": "XLM",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.12333,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.12291,
+        "range_high": 0.1238,
+        "range_low": 0.12291,
+        "manipulation_depth_atr": 0.27070132814125447,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_9BA10E0F7ED55E4E",
+      "symbol": "VVV",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 23.424,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 23.323,
+        "range_high": 23.599,
+        "range_low": 23.323,
+        "manipulation_depth_atr": 0.42083672417064266,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_F867CDBF82873016",
+      "symbol": "DOT",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797199199999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.5561,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.5551,
+        "range_high": 0.559,
+        "range_low": 0.5551,
+        "manipulation_depth_atr": 0.5889860014306465,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_60B86956ADE73041",
+      "symbol": "ETH",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "MITIGATION_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796644799999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 1469.21,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 1467.58,
+        "zone_high": 1499.0,
+        "zone_low": 1465.53,
+        "origin_ts": 1796630399999,
+        "failure_swing_ts": 1796702399999,
+        "failure_swing_level": 1422.95,
+        "impulse_ts": 1796831999999,
+        "bos_ts": 1796831999999,
+        "structure_level": 1517.7,
+        "structure_pivot_ts": 1796644799999,
+        "displacement_atr": 1.790795556187778,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_AA985173FA0485D9",
+      "symbol": "INIT",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.16204,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.23653,
+        "range_high": 0.23653,
+        "range_low": 0.16057,
+        "manipulation_depth_atr": 0.14783189594302934,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_A3C4B1C52F8FB62D",
+      "symbol": "1000PEPE",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "MACD_4H_BEARISH_CROSS",
+      "timestamps": {
+        "pivot_1_ts": 1797206399999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.0036234,
+        "macd": 1.589268225790424e-05,
+        "macd_signal": 1.6036894262309555e-05,
+        "macd_hist": -1.442120044053139e-07,
+        "ema200": 0.0037032409722574816,
+        "distance_ema200_atr": null,
+        "engine": "MACD_4H",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_C9B1D4BD12528A6F",
+      "symbol": "1000PEPE",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.0036234,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.0036679,
+        "range_high": 0.0036679,
+        "range_low": 0.0035946,
+        "manipulation_depth_atr": 0.21058370088141207,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_5908249EB345A205",
+      "symbol": "LTC",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "MITIGATION_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796313599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 40.0,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 40.34,
+        "zone_high": 40.66,
+        "zone_low": 39.02,
+        "origin_ts": 1796299199999,
+        "failure_swing_ts": 1796630399999,
+        "failure_swing_level": 35.88,
+        "impulse_ts": 1797004799999,
+        "bos_ts": 1797004799999,
+        "structure_level": 38.29,
+        "structure_pivot_ts": 1796313599999,
+        "displacement_atr": 1.6951525227785575,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_857CE46489A55839",
+      "symbol": "LTC",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 40.0,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 40.44,
+        "range_high": 40.44,
+        "range_low": 39.43,
+        "manipulation_depth_atr": 0.21360163536787832,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_74397419D7C656A2",
+      "symbol": "ETC",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 4.944,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 5.061,
+        "range_high": 5.061,
+        "range_low": 4.808,
+        "manipulation_depth_atr": 1.2546581349326258,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_8A82BE0C59C86726",
+      "symbol": "WLD",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.2064,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.2059,
+        "range_high": 0.2102,
+        "range_low": 0.2059,
+        "manipulation_depth_atr": 0.3361109405032717,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_73630F5B62A0D04B",
+      "symbol": "PUMP",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "MITIGATION_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796630399999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.00242,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.002391,
+        "zone_high": 0.002433,
+        "zone_low": 0.002378,
+        "origin_ts": 1796630399999,
+        "failure_swing_ts": 1797004799999,
+        "failure_swing_level": 0.002261,
+        "impulse_ts": 1797148799999,
+        "bos_ts": 1797148799999,
+        "structure_level": 0.002433,
+        "structure_pivot_ts": 1796630399999,
+        "displacement_atr": 1.629462732734184,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_4D35F1858C98F449",
+      "symbol": "XMR",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797134399999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 358.51,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 343.25,
+        "zone_high": 343.25,
+        "zone_low": 335.27,
+        "bos_level": 349.93,
+        "ob_ts": 1797177599999,
+        "displacement_atr": 1.1350280883357062,
+        "volume_ratio": 1.221030559561014,
+        "body_fraction": 0.7046460176991162,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_9EEC587FB4BA7E52",
+      "symbol": "XPL",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1797191999999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.02623,
+        "swept_level": 0.02662,
+        "sweep_depth_atr": 1.783104237842086,
+        "reclaim_displacement_atr": 0.3408875748815765,
+        "rejection_wick_fraction": 0.8088235294117648,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1797191999999,
+        "lookback_bars": 20,
+        "volume_ratio": 3.5550532865803754,
+        "trigger_level": 0.02662,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_191E11B1CB45C584",
+      "symbol": "FIL",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.4018,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.4011,
+        "range_high": 0.4094,
+        "range_low": 0.4011,
+        "manipulation_depth_atr": 0.4601452726310957,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_9CF9BEFB8371D808",
+      "symbol": "AVAX",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "MITIGATION_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1796644799999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 5.744,
+        "engine": "MITIGATION_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 5.726,
+        "zone_high": 5.828,
+        "zone_low": 5.713,
+        "origin_ts": 1796630399999,
+        "failure_swing_ts": 1796702399999,
+        "failure_swing_level": 5.539,
+        "impulse_ts": 1796831999999,
+        "bos_ts": 1796831999999,
+        "structure_level": 5.847,
+        "structure_pivot_ts": 1796644799999,
+        "displacement_atr": 1.2609069645438051,
+        "return_tolerance_pct": 0.2,
+        "failure_swing_no_sweep": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_76D7F93533D74CC3",
+      "symbol": "BCH",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 186.43,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 187.31,
+        "range_high": 187.31,
+        "range_low": 184.42,
+        "manipulation_depth_atr": 0.408635934250871,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_FA8014EC9E477DB7",
+      "symbol": "ALGO",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797177599999,
+        "pivot_2_ts": 1797206399999,
+        "detected_at_ts": 1797206399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.09286,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.09489,
+        "range_high": 0.09489,
+        "range_low": 0.09148,
+        "manipulation_depth_atr": 0.23498815836484913,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
