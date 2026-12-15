@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797307893671,
+  "updated_ts": 1797308198110,
   "events": [
     {
       "event_id": "EVT_0C304C698E5E31F2",
@@ -2372,6 +2372,61 @@
         "range_high": 0.012014,
         "range_low": 0.011277,
         "manipulation_depth_atr": 0.1644159208727151,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_F1DFC3A79E23B575",
+      "symbol": "ZETA",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "VOLATILITY_SQUEEZE_RELEASE",
+      "timestamps": {
+        "pivot_1_ts": 1797307199999,
+        "pivot_2_ts": 1797307199999,
+        "detected_at_ts": 1797307199999
+      },
+      "event_fact": {
+        "detection_close_price": 0.02232,
+        "bb_width": 0.002303120491859413,
+        "kc_width": 0.002019595627785982,
+        "squeeze_duration_bars": 9,
+        "compression_ratio": 1.1403869468583918,
+        "engine": "VOLATILITY_SQUEEZE",
+        "requires_retest": true,
+        "trigger_level": 0.022558702186107008,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_AFD6F033BA72DBE2",
+      "symbol": "ZETA",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "BREAKER_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1796471999999,
+        "pivot_2_ts": 1797307199999,
+        "detected_at_ts": 1797307199999
+      },
+      "event_fact": {
+        "detection_close_price": 0.02232,
+        "engine": "BREAKER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.02339,
+        "zone_high": 0.02617,
+        "zone_low": 0.02339,
+        "breaker_from": "BULLISH_OB",
+        "liquidity_sweep_ts": 1796918399999,
+        "liquidity_sweep_level": 0.03551,
+        "mss_ts": 1797292799999,
+        "mss_pivot_ts": 1796846399999,
+        "mss_level": 0.02932,
+        "broken_ts": 1797292799999,
+        "bos_ts": 1796515199999,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
