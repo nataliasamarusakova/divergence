@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797387398403,
+  "updated_ts": 1797387700504,
   "events": [
     {
       "event_id": "EVT_F27F52FE1E664D76",
@@ -1098,6 +1098,67 @@
         "range_high": 0.3491,
         "range_low": 0.3428,
         "manipulation_depth_atr": 0.3820497269299755,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_785FF7CBE82F453B",
+      "squeeze_family_id": "EVT_785FF7CBE82F453B",
+      "symbol": "FRAX",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "SHORT_SQUEEZE",
+      "timestamps": {
+        "pivot_1_ts": 1797386399999,
+        "pivot_2_ts": 1797386399999,
+        "detected_at_ts": 1797386399999,
+        "squeeze_family_start_ts": 1797386399999,
+        "squeeze_family_end_ts": 1797386399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.3142,
+        "spike_move": 0.021499999999999964,
+        "spike_atr_mult": 1.07598690160971,
+        "liq_ratio_24h": 0.12,
+        "liq_short24": 1200000.0,
+        "liq_long24": 664000.0,
+        "open_interest": 10000000.0,
+        "oi_chg4h_pct": 55.13,
+        "fr_oiw": -0.2941,
+        "ls_accounts": 0.84,
+        "oi_surge": true,
+        "funding_extreme": true,
+        "ls_crowded": false,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_D2C447A0BFF98EBE",
+      "symbol": "FRAX",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1797379199999,
+        "pivot_2_ts": 1797386399999,
+        "detected_at_ts": 1797386399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.3142,
+        "swept_level": 0.3275,
+        "sweep_depth_atr": 0.9129085973710658,
+        "reclaim_displacement_atr": 0.7588552715646997,
+        "rejection_wick_fraction": 0.5645472061657042,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1797382799999,
+        "lookback_bars": 20,
+        "volume_ratio": 2.360785127136171,
+        "trigger_level": 0.3275,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
