@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797538904699,
+  "updated_ts": 1797539199899,
   "events": [
     {
       "event_id": "EVT_E2892558A4C79E86",
@@ -2074,6 +2074,35 @@
         "range_high": 0.7777,
         "range_low": 0.7597,
         "manipulation_depth_atr": 0.7682722662336009,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_4E5480A05368C499",
+      "symbol": "LDO",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1797523199999,
+        "pivot_2_ts": 1797537599999,
+        "detected_at_ts": 1797537599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.21,
+        "swept_level": 0.2123,
+        "sweep_depth_atr": 0.44330561923769923,
+        "reclaim_displacement_atr": 0.4248345517694588,
+        "rejection_wick_fraction": 0.5280898876404511,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1797523199999,
+        "lookback_bars": 20,
+        "volume_ratio": 3.5342285929662256,
+        "trigger_level": 0.2123,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
