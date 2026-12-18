@@ -384,3 +384,95 @@ def test_reconcile_all_open_positions_defers_when_empty_snapshot_conflicts_with_
     assert calls[0]["retryable"] is False
     assert calls[1]["close_connection"] is True
     assert calls[2]["close_connection"] is True
+
+
+def test_failed_tp_cleanup_still_persists_all_returned_order_ids(monkeypatch):
+    import run_once as ro
+
+    position = {
+        "symbol": "RACE-USDT", "positionSide": "LONG",
+        "positionAmt": "100", "avgPrice": "100", "entryPrice": "100",
+    }
+    sl = {
+        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "STOP_MARKET",
+        "orderId": "SL-1", "stopPrice": "93", "origQty": "100",
+    }
+    old_tp1 = {
+        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET",
+        "orderId": "OLD-TP1", "clientOrderId": "EVTTP1ABC", "stopPrice": "103.85", "origQty": "30",
+    }
+    tp2 = {
+        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET",
+        "orderId": "TP2", "clientOrderId": "EVTTP2ABC", "stopPrice": "109.45", "origQty": "70",
+    }
+    new_tp1 = {
+        "leg": "tp1", "status": "created", "order_id": "NEW-TP1",
+        "qty": 30.0, "pnl_pct": 0.55,
+    }
+    trade = {
+        "event_id": "EVT_RACE", "symbol": "RACE", "direction": "LONG",
+        "closed": False, "entry_price": 100.0, "initial_qty": 100.0,
+        "remaining_qty": 100.0, "planned_risk_pct": 7.0,
+        "tp_orders": [
+            {"leg": "tp1", "order_id": "OLD-TP1", "qty": 30.0},
+            {"leg": "tp2", "order_id": "TP2", "qty": 70.0},
+        ],
+        "sl_order": {"order_id": "SL-1", "stop_price": 93.0},
+        "hit_legs": [], "tp_filled_qty": {}, "be_activated": False,
+        "tp_mode": "two_tp", "active_tp_mode": "two_tp",
+        "effective_tp_levels": [
+            {"leg": "tp1", "pnl_pct": 3.85, "close_fraction": 0.30, "qty": 30.0},
+            {"leg": "tp2", "pnl_pct": 9.45, "close_fraction": 0.70, "qty": 70.0},
+        ],
+    }
+    active = {"EVT_RACE": trade}
+    persisted = []
+    actions = []
+    ensure_calls = []
+
+    monkeypatch.setattr(ro, "get_positions", lambda **kwargs: [position])
+    monkeypatch.setattr(ro, "get_open_orders_snapshot", lambda **kwargs: {
+        "status": "ok", "orders": [sl, tp2],
+    })
+    monkeypatch.setattr(ro, "_protection_from_open_orders_snapshot", lambda *a, **k: {
+        "status": "ok", "sl_orders": [sl], "tp_orders": [tp2],
+    })
+    monkeypatch.setattr(ro, "_load_active_trades", lambda: active)
+    monkeypatch.setattr(ro, "_find_active_trade_for_position", lambda *a, **k: trade)
+    monkeypatch.setattr(ro, "get_order", lambda *a, **k: {
+        "status": "ok", "order_status": "CANCELED", "executed_qty": 0.0, "orig_qty": 30.0,
+    })
+    monkeypatch.setattr(ro, "_stable_live_protection_audit", lambda *a, **k: {
+        "status": "ok", "live_qty": 100.0, "avg_price": 100.0,
+        "sl_valid": True, "protection": {"status": "ok", "sl_orders": [sl], "tp_orders": [tp2]},
+    })
+    def fake_ensure(**kwargs):
+        ensure_calls.append(kwargs)
+        return {
+            "status": "PROTECTION_FAILED",
+            "tp_orders": [new_tp1],
+            "sl_result": {"status": "already_exists", "order_id": "SL-1", "stop_price": 93.0},
+            "tp_repair_state": "attempted",
+        }
+    monkeypatch.setattr(ro, "ensure_directional_protection", fake_ensure)
+    monkeypatch.setattr(ro, "_audit_exact_single_sl", lambda *a, **k: (True, {"audit_reason": "OK"}))
+    protection_reads = [
+        {"status": "ok", "sl_orders": [sl], "tp_orders": [tp2]},
+        {"status": "ok", "sl_orders": [sl], "tp_orders": [old_tp1, tp2, {
+            "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET",
+            "orderId": "NEW-TP1", "clientOrderId": "EVTTP1NEW",
+            "stopPrice": "103.85", "origQty": "30",
+        }]},
+    ]
+    monkeypatch.setattr(ro, "get_open_protection_directional", lambda *a, **k: protection_reads.pop(0))
+    monkeypatch.setattr(ro, "update_active_trade_protection", lambda **kwargs: persisted.append(kwargs) or True)
+    monkeypatch.setattr(ro, "record_action", lambda row: actions.append(row))
+    monkeypatch.setattr(ro, "record_trade", lambda *a, **k: None)
+
+    ro.reconcile_all_open_positions()
+
+    assert ensure_calls, actions
+    assert len(persisted) == 1, actions
+    tracked_ids = {row["order_id"] for row in persisted[0]["tp_orders"]}
+    assert tracked_ids == {"OLD-TP1", "TP2", "NEW-TP1"}
+    assert any(row.get("record_type") == "PROTECTION_REPAIR_TP_TRACKING_PERSISTED" for row in actions)

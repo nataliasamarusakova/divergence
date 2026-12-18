@@ -21,24 +21,24 @@ def _snapshot(*zones, cwidth=0.5, timeframe="3h"):
     }
 
 
-def test_demand_zone_allows_long_within_five_percent_without_touch():
+def test_demand_zone_allows_long_within_three_percent_without_touch():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
     out = evaluate_sr_directional_zone(
-        _snapshot((95.0, "L")), current_price=100.0, direction="LONG"
+        _snapshot((97.0, "L")), current_price=100.0, direction="LONG"
     )
     assert out["reject"] is False
     assert out["zone_type"] == "DEMAND"
     assert out["allowed_direction"] == "LONG"
-    assert out["distance_pct"] == pytest.approx(4.5)
+    assert out["distance_pct"] == pytest.approx(2.5)
     assert out["alignment"] == "LONG_IN_DEMAND"
 
 
-def test_demand_zone_hard_blocks_short_even_when_price_is_within_five_percent():
+def test_demand_zone_hard_blocks_short_even_when_price_is_within_three_percent():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
     out = evaluate_sr_directional_zone(
-        _snapshot((95.0, "L")), current_price=100.0, direction="SHORT"
+        _snapshot((97.0, "L")), current_price=100.0, direction="SHORT"
     )
     assert out["reject"] is True
     assert out["reject_reason"] == "DIRECTION_CONTRADICTS_CURRENT_ZONE"
@@ -48,31 +48,31 @@ def test_demand_zone_hard_blocks_short_even_when_price_is_within_five_percent():
 def test_supply_zone_allows_short_and_hard_blocks_long():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
-    supply = _snapshot((105.0, "H"))
+    supply = _snapshot((103.0, "H"))
     short = evaluate_sr_directional_zone(supply, current_price=100.0, direction="SHORT")
     long = evaluate_sr_directional_zone(supply, current_price=100.0, direction="LONG")
     assert short["reject"] is False
     assert short["zone_type"] == "SUPPLY"
     assert short["allowed_direction"] == "SHORT"
-    assert short["distance_pct"] == pytest.approx(4.5)
+    assert short["distance_pct"] == pytest.approx(2.5)
     assert long["reject"] is True
     assert long["reject_reason"] == "DIRECTION_CONTRADICTS_CURRENT_ZONE"
 
 
-def test_exact_five_percent_distance_is_allowed_but_more_than_five_is_rejected():
+def test_exact_three_percent_distance_is_allowed_but_more_than_three_is_rejected():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
     boundary = evaluate_sr_directional_zone(
-        _snapshot((94.5, "L")), current_price=100.0, direction="LONG"
+        _snapshot((96.5, "L")), current_price=100.0, direction="LONG"
     )
     too_far = evaluate_sr_directional_zone(
-        _snapshot((94.49, "L")), current_price=100.0, direction="LONG"
+        _snapshot((96.49, "L")), current_price=100.0, direction="LONG"
     )
     assert boundary["reject"] is False
-    assert boundary["distance_pct"] == pytest.approx(5.0)
+    assert boundary["distance_pct"] == pytest.approx(3.0)
     assert too_far["reject"] is True
     assert too_far["reject_reason"] == "NO_DIRECTIONAL_ZONE_WITHIN_DISTANCE"
-    assert too_far["distance_pct"] > 5.0
+    assert too_far["distance_pct"] > 3.0
 
 
 def test_price_inside_demand_or_supply_zone_has_zero_distance():
@@ -103,10 +103,10 @@ def test_nearest_zone_selects_direction_and_mixed_type_tie_fails_closed():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
     closer_supply = evaluate_sr_directional_zone(
-        _snapshot((95.0, "L"), (104.5, "H")), current_price=100.0, direction="SHORT"
+        _snapshot((97.0, "L"), (102.5, "H")), current_price=100.0, direction="SHORT"
     )
     tied = evaluate_sr_directional_zone(
-        _snapshot((94.5, "L"), (105.5, "H")), current_price=100.0, direction="LONG"
+        _snapshot((97.0, "L"), (103.0, "H")), current_price=100.0, direction="LONG"
     )
     assert closer_supply["reject"] is False
     assert closer_supply["zone_type"] == "SUPPLY"
@@ -207,7 +207,7 @@ def test_execute_new_position_hard_blocks_direction_conflict_before_bingx_order(
     monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", True)
     monkeypatch.setattr(ro, "_current_close_price", lambda symbol: 100.0)
     monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
-    monkeypatch.setattr(ro, "get_cached_sr_snapshot", lambda symbol: _snapshot((95.0, "L")))
+    monkeypatch.setattr(ro, "get_cached_sr_snapshot", lambda symbol: _snapshot((97.0, "L")))
     monkeypatch.setattr(ro, "get_futures_current_price", lambda symbol, snapshot=None: 100.0)
     monkeypatch.setattr(ro, "record_action", lambda *args, **kwargs: None)
     monkeypatch.setattr(ro, "open_market", lambda *args, **kwargs: pytest.fail("opposing entry must not reach BingX"))
@@ -238,7 +238,7 @@ def test_execute_new_position_allows_matching_zone_to_reach_bingx_order(monkeypa
     monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", True)
     monkeypatch.setattr(ro, "_current_close_price", lambda symbol: 100.0)
     monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
-    monkeypatch.setattr(ro, "get_cached_sr_snapshot", lambda symbol: _snapshot((95.0, "L")))
+    monkeypatch.setattr(ro, "get_cached_sr_snapshot", lambda symbol: _snapshot((97.0, "L")))
     monkeypatch.setattr(ro, "get_futures_current_price", lambda symbol, snapshot=None: 100.0)
     monkeypatch.setattr(ro, "record_action", lambda *args, **kwargs: None)
     monkeypatch.setattr(ro, "open_market", lambda *args, **kwargs: calls.__setitem__("open", calls["open"] + 1) or {

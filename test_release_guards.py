@@ -69,7 +69,9 @@ def test_scheduler_state_push_is_verified_on_remote():
     assert 'remote scheduler state verified symbols=' in workflow
     assert 'State pushed and verified successfully' in workflow
     assert 'REBASE_HEAD' in workflow
-    assert 'Resolving scheduler-state conflict with max-watermark merge' in workflow
+    assert 'merged scheduler symbols=' in workflow
+    assert 'data/vpn_state.json' in workflow
+    assert 'merged VPN slot state' in workflow
     assert 'GIT_EDITOR=true git rebase --continue' in workflow
 
 
@@ -154,11 +156,16 @@ def test_release_uses_fixed_seven_percent_stop():
     assert 'TREND_FILTER_MIN_4H_BARS: "400"' in workflow
     assert 'TREND_FILTER_REQUIRE_PERSISTENCE: "false"' in workflow
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true")' in Path("run_once.py").read_text(encoding="utf-8")
-    assert 'SR_DIRECTIONAL_MAX_DISTANCE_PCT = 5.0' in Path("event_engine/sr_context.py").read_text(encoding="utf-8")
+    assert 'SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.0' in Path("event_engine/sr_context.py").read_text(encoding="utf-8")
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "true"' in workflow
     assert 'AJAY_SR_ROOM_ENABLED: "false"' in workflow
     assert 'AJAY_SR_ROOM_MODE: "off"' in workflow
     assert 'MAX_ENTRY_RISK_PCT: "7.00"' in workflow
+    assert 'MIN_VOLUME_24H: "20000000"' in workflow
+    assert 'MIN_OPEN_INTEREST: "8000000"' in workflow
+    assert 'MAX_ACTIVE_TRADES: "62"' in workflow
+    assert 'MAX_ACTIVE_LONGS: "31"' in workflow
+    assert 'MAX_ACTIVE_SHORTS: "31"' in workflow
     assert 'REJECT_ATR_RISK_CLIP: "false"' in workflow
 
 
@@ -171,7 +178,7 @@ def test_release_has_no_legacy_sr_tp3_cap_setting():
 def test_release_restores_3h_demand_supply_gate_and_keeps_legacy_tp_room_off():
     workflow = _workflow()
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true")' in Path("run_once.py").read_text(encoding="utf-8")
-    assert 'SR_DIRECTIONAL_MAX_DISTANCE_PCT = 5.0' in Path("event_engine/sr_context.py").read_text(encoding="utf-8")
+    assert 'SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.0' in Path("event_engine/sr_context.py").read_text(encoding="utf-8")
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "true"' in workflow
     assert 'AJAY_SR_ROOM_ENABLED: "false"' in workflow
     assert 'AJAY_SR_ROOM_MODE: "off"' in workflow
@@ -376,15 +383,15 @@ def test_vst_forward_release_enables_explicit_caps_and_4h_mismatch_guard():
     assert 'EXECUTION_MODE: vst' in workflow
     assert 'RESEARCH_UNLIMITED_ENTRIES: "false"' in workflow
     assert 'PORTFOLIO_CAP_ENABLED: "true"' in workflow
-    assert 'MAX_ACTIVE_TRADES: "12"' in workflow
-    assert 'MAX_ACTIVE_LONGS: "8"' in workflow
-    assert 'MAX_ACTIVE_SHORTS: "8"' in workflow
+    assert 'MAX_ACTIVE_TRADES: "62"' in workflow
+    assert 'MAX_ACTIVE_LONGS: "31"' in workflow
+    assert 'MAX_ACTIVE_SHORTS: "31"' in workflow
     assert 'SYMBOL_ENTRY_COOLDOWN_MIN: "720"' in workflow
     assert 'TREND_FILTER_MODE: "shadow"' in workflow
     assert 'TREND_FILTER_4H_MISMATCH_BLOCK: "true"' in workflow
     assert 'ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE: "false"' in workflow
-    assert 'MIN_VOLUME_24H: "25000000"' in workflow
-    assert 'MIN_OPEN_INTEREST: "10000000"' in workflow
+    assert 'MIN_VOLUME_24H: "20000000"' in workflow
+    assert 'MIN_OPEN_INTEREST: "8000000"' in workflow
     runtime_source = Path('run_once.py').read_text(encoding='utf-8')
     assert 'TREND_FILTER_4H_MISMATCH_BLOCK' in runtime_source
     assert 'MAX_ACTIVE_TRADES = 0' in runtime_source

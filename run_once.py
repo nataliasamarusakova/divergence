@@ -8,6 +8,7 @@ import math
 import logging
 import os
 import time
+from decimal import Decimal, InvalidOperation
 from dataclasses import fields as dataclass_fields, is_dataclass
 from pathlib import Path
 from typing import Any, List, Tuple
@@ -60,6 +61,8 @@ from event_engine.bingx import (
     REQUIRE_MULTI_TP,
     MIN_EFFECTIVE_WEIGHTED_RR,
     _audit_exact_single_sl,
+    _first_nonnegative_order_value,
+    canonical_contract_symbol,
 )
 from event_engine.signals import (
     add_cvd,
@@ -119,6 +122,57 @@ logging.basicConfig(
     format="%(message)s",
 )
 log = logging.getLogger("event_engine")
+
+
+def _decimal_quantity(value: Any) -> Decimal:
+    """Parse a finite quantity without introducing another binary-float operation."""
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"invalid quantity value: {value!r}")
+    if not result.is_finite():
+        raise ValueError(f"non-finite quantity value: {value!r}")
+    return result
+
+
+def _order_decimal_quantity(order: dict, normalized_key: str, raw_key: str) -> Decimal:
+    """Read quantity using BingX alias precedence without letting raw zero mask fills."""
+    raw_order = order.get("raw_order") if isinstance(order.get("raw_order"), dict) else {}
+    if normalized_key == "executed_qty":
+        aliases = (
+            "executedQty", "cumQty", "stopExecutedQty",
+            "executedQuantity", "cumulatedQuantity",
+        )
+    elif normalized_key == "orig_qty":
+        aliases = ("origQty", "quantity", "qty")
+    else:
+        aliases = (raw_key,)
+
+    raw_value = _first_nonnegative_order_value(raw_order, aliases)
+    raw_alias_present = any(
+        key in raw_order and raw_order.get(key) not in (None, "")
+        for key in aliases
+    )
+    normalized_value = order.get(normalized_key)
+    try:
+        normalized_decimal = (
+            _decimal_quantity(normalized_value)
+            if normalized_value not in (None, "") else None
+        )
+    except ValueError:
+        normalized_decimal = None
+
+    if raw_value is not None and raw_value > 0:
+        return raw_value
+    if normalized_decimal is not None and normalized_decimal > 0:
+        return normalized_decimal
+    if raw_value == 0:
+        return Decimal("0")
+    if raw_alias_present:
+        raise ValueError(f"malformed raw quantity aliases for {normalized_key}")
+    if normalized_decimal is not None:
+        return normalized_decimal
+    raise ValueError(f"missing quantity value for {normalized_key}")
 _ENTRY_EXECUTION_SAFETY_LATCH_REASON: str | None = None
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -229,10 +283,10 @@ NEW_SYMBOL_BACKFILL_MIN = float(os.environ.get("NEW_SYMBOL_BACKFILL_MIN", "120")
 MIN_SCAN_HISTORY_BARS = 60
 
 MAX_CANDIDATES = int(os.environ.get("MAX_CANDIDATES", "0"))
-MIN_VOL = float(os.environ.get("MIN_VOLUME_24H", "25000000"))
+MIN_VOL = float(os.environ.get("MIN_VOLUME_24H", "20000000"))
 
-# Установлен порог Open Interest $10 000 000 по вашему запросу
-MIN_OI = float(os.environ.get("MIN_OPEN_INTEREST", "10000000"))
+# Minimum Open Interest for the eligible futures universe.
+MIN_OI = float(os.environ.get("MIN_OPEN_INTEREST", "8000000"))
 
 EXECUTION_ENABLED = os.environ.get("EXECUTION_ENABLED", "false").lower() == "true"
 REQUIRE_CVD = os.environ.get("REQUIRE_CVD_CONFIRMATION", "false").lower() == "true"
@@ -321,9 +375,9 @@ SYMBOL_QUARANTINE_MIN = float(os.environ.get("SYMBOL_QUARANTINE_MIN", "360"))
 
 # New normal positions use the configured two-leg TP ladder. Historical
 # persisted TP profiles remain unchanged during reconciliation.
-NORMAL_TP_RR = (0.60, 1.45)
+NORMAL_TP_RR = (0.55, 1.35)
 NORMAL_TP_FRACTIONS = (0.30, 0.70)
-NORMAL_PLANNED_WEIGHTED_RR = 1.195
+NORMAL_PLANNED_WEIGHTED_RR = 1.11
 # Apply the same execution ladder to squeeze entries; event classification does
 # not silently change the user's requested profit-taking policy.
 SQUEEZE_TP_RR = NORMAL_TP_RR
@@ -420,9 +474,9 @@ ENABLE_LIQUIDATION_SQUEEZE_ENGINE = os.environ.get("LIQ_SQUEEZE_ENGINE_ENABLED",
 # Volatility squeeze release is a separate event family from liquidation squeeze.
 # Keep existing behavior by default while exposing an explicit per-engine switch.
 ENABLE_VOLATILITY_SQUEEZE_ENGINE = os.environ.get("ENABLE_VOLATILITY_SQUEEZE_ENGINE", "true").strip().lower() == "true"
-MAX_ACTIVE_TRADES = int(os.environ.get("MAX_ACTIVE_TRADES", "12"))
-MAX_ACTIVE_LONGS = int(os.environ.get("MAX_ACTIVE_LONGS", "6"))
-MAX_ACTIVE_SHORTS = int(os.environ.get("MAX_ACTIVE_SHORTS", "6"))
+MAX_ACTIVE_TRADES = int(os.environ.get("MAX_ACTIVE_TRADES", "62"))
+MAX_ACTIVE_LONGS = int(os.environ.get("MAX_ACTIVE_LONGS", "31"))
+MAX_ACTIVE_SHORTS = int(os.environ.get("MAX_ACTIVE_SHORTS", "31"))
 # Do not merely disable the cap flag: normalise the numeric caps too so telemetry,
 # future refactors, and deployment overrides cannot re-introduce caps in research.
 if RESEARCH_UNLIMITED_ENTRIES:
@@ -591,11 +645,23 @@ def _load_recent_successful_entries(path: Path, now_ms: int, cooldown_min: float
 
 
 def _symbol_on_cooldown(symbol: str, latest_entries: dict[str, int], now_ms: int, cooldown_min: float) -> bool:
-    key = str(symbol or "").strip().upper().replace("-USDT", "")
-    ts = latest_entries.get(key) or latest_entries.get(str(symbol or "").strip().upper())
-    if not ts or cooldown_min <= 0:
+    if cooldown_min <= 0 or not isinstance(latest_entries, dict):
         return False
-    return now_ms - ts < int(cooldown_min * 60_000)
+    wanted = canonical_contract_symbol(symbol)
+    if not wanted:
+        return False
+    # Journals can contain either a display/legacy alias (e.g. LIT) or the
+    # canonical exchange symbol (LIGHTER-USDT). Compare canonical identities
+    # rather than raw ticker strings so an adopted orphan cannot bypass cooldown.
+    timestamps = [
+        _safe_float(ts, 0.0)
+        for recorded_symbol, ts in latest_entries.items()
+        if canonical_contract_symbol(recorded_symbol) == wanted
+    ]
+    ts = max(timestamps, default=0.0)
+    if ts <= 0:
+        return False
+    return now_ms - int(ts) < int(cooldown_min * 60_000)
 
 
 def _mark_local_position_state(
@@ -3223,6 +3289,26 @@ def resolve_symbol_direction_conflicts(
     return kept, rejected
 
 
+def _resolve_opportunity_conflicts(
+    opportunities: list[dict], *, preserve_symbols: set[str] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Resolve conflicts among executable strategies, not paper-only divergences."""
+    if not DIVERGENCE_SHADOW_ONLY:
+        return resolve_symbol_direction_conflicts(opportunities, preserve_symbols=preserve_symbols)
+    shadow_divergences = [
+        item for item in opportunities
+        if _is_divergence_event(item.get("event") if isinstance(item.get("event"), dict) else {})
+    ]
+    executable = [
+        item for item in opportunities
+        if not _is_divergence_event(item.get("event") if isinstance(item.get("event"), dict) else {})
+    ]
+    executable, rejected = resolve_symbol_direction_conflicts(
+        executable, preserve_symbols=preserve_symbols,
+    )
+    return executable + shadow_divergences, rejected
+
+
 def prefilter_opposite_directions_by_sr(
     opportunities: list[dict[str, Any]],
     *,
@@ -3489,7 +3575,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
     is_squeeze = _is_squeeze_event(ev_type)
 
     if is_squeeze:
-        # Squeeze entries use the same 0.60R / 1.45R execution ladder.
+        # Squeeze entries use the same 0.55R / 1.35R execution ladder.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(SQUEEZE_TP_RR, SQUEEZE_TP_FRACTIONS), start=1)
@@ -3497,7 +3583,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
         planned_weighted_rr = SQUEEZE_PLANNED_WEIGHTED_RR
         target_rr = SQUEEZE_TP_RR[-1]
     else:
-        # Normal: TP1 at 0.60R, final TP2 at 1.45R.
+        # Normal: TP1 at 0.55R, final TP2 at 1.35R.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS), start=1)
@@ -3838,6 +3924,16 @@ def _missing_tp_order_state(
             if isinstance(item, dict)
             and str(item.get("leg") or "").strip().lower() == leg
         ]
+        # A transport/post-ACK ambiguity means an order may exist at the
+        # exchange even when no order ID was persisted. Do not select an older
+        # canceled ID and declare the leg replaceable while that ambiguity
+        # remains in its tracking history. This deliberately fails closed.
+        if any(bool(item.get("protection_state_unknown")) for item in leg_rows):
+            return {
+                "status": "unknown",
+                "reason": f"protection_submission_state_unknown:{leg}",
+                "orders": results,
+            }
         tp = next((item for item in leg_rows if item.get("order_id") not in (None, "")), None)
         if tp is None:
             # A row recorded as deferred proves no conditional order was sent.
@@ -3952,7 +4048,20 @@ def _missing_tp_order_state(
                 "status": "unknown", "reason": f"terminal_tp_original_quantity_unavailable_or_invalid:{leg}",
                 "orders": results,
             }
-        replacement_qty = max(0.0, original_qty - executed_qty)
+        try:
+            original_qty_decimal = (
+                _order_decimal_quantity(order, "orig_qty", "origQty")
+                if order.get("orig_qty") not in (None, "", 0, 0.0)
+                else _decimal_quantity(raw_original_qty)
+            )
+            executed_qty_decimal = _order_decimal_quantity(order, "executed_qty", "executedQty")
+            replacement_qty_decimal = max(Decimal("0"), original_qty_decimal - executed_qty_decimal)
+            replacement_qty = float(replacement_qty_decimal)
+        except ValueError:
+            return {
+                "status": "unknown", "reason": f"terminal_tp_quantity_decimal_invalid:{leg}",
+                "orders": results,
+            }
         if replacement_qty <= max(1e-10, original_qty * 1e-8):
             # The leg is fully executed even if the exchange's terminal status
             # was not FILLED. Let the tracker mark the milestone; do not recreate.
@@ -4052,6 +4161,41 @@ def _stable_live_protection_audit(
         }
 
     return {"status": "unknown", "reason": "protection_audit_not_stable"}
+
+
+def _merge_tp_tracking_orders(existing_orders: Any, returned_orders: Any) -> list[dict]:
+    """Retain old and newly returned TP IDs until each exchange order is resolved."""
+    prior = existing_orders if isinstance(existing_orders, list) else []
+    returned = returned_orders if isinstance(returned_orders, list) else []
+    merged: list[dict] = []
+    positions: dict[str, int] = {}
+    for row in [*prior, *returned]:
+        if not isinstance(row, dict):
+            continue
+        order_id = str(row.get("order_id") or row.get("orderId") or "").strip()
+        client_id = str(row.get("client_order_id") or row.get("clientOrderId") or "").strip()
+        key = f"order:{order_id}" if order_id else (f"client:{client_id}" if client_id else f"row:{len(merged)}")
+        if key in positions:
+            merged[positions[key]] = dict(row)
+        else:
+            positions[key] = len(merged)
+            merged.append(dict(row))
+    return merged
+
+
+def _returned_success_tp_ids(tp_orders: Any) -> set[str]:
+    """Return only successful conditional TP IDs expected to remain in openOrders."""
+    if not isinstance(tp_orders, list):
+        return set()
+    return {
+        str(order.get("order_id") or order.get("orderId") or "")
+        for order in tp_orders
+        if isinstance(order, dict)
+        and str(order.get("status", "")).lower() in {"created", "already_exists", "new", "ok"}
+        and str(order.get("order_type") or "").upper() != "MARKET"
+        and not bool(order.get("immediate_market"))
+        and str(order.get("order_id") or order.get("orderId") or "")
+    }
 
 
 def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -> dict[str, Any]:
@@ -4448,7 +4592,7 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
                     tp_orders=tracker_tp,
                     sl_result=tracker_sl,
                     effective_tp_levels=matched_trade.get("effective_tp_levels") if matched_trade else None,
-                    tp_mode=matched_trade.get("tp_mode") if matched_trade else None,
+                    tp_mode=(matched_trade.get("active_tp_mode") or matched_trade.get("tp_mode")) if matched_trade else None,
                     effective_weighted_rr=matched_trade.get("effective_weighted_rr") if matched_trade else None,
                 )
                 if not tracked and not matched_trade:
@@ -4616,7 +4760,14 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
                     tp_quantity_metadata_incomplete = True
                     continue
                 if target_qty is not None:
-                    remaining_target_qty = max(0.0, target_qty - filled_qty)
+                    try:
+                        remaining_target_decimal = max(
+                            Decimal("0"), _decimal_quantity(raw_target_qty) - _decimal_quantity(recorded_fills.get(leg, 0.0) or 0.0)
+                        )
+                    except ValueError:
+                        tp_quantity_metadata_incomplete = True
+                        continue
+                    remaining_target_qty = float(remaining_target_decimal)
                     quantity_tolerance = max(1e-10, target_qty * 1e-8)
                     if remaining_target_qty <= quantity_tolerance:
                         # A target exhausted by execution must be marked as hit by
@@ -4797,6 +4948,32 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
             "ts": int(time.time() * 1000),
         })
 
+        # Persist returned TP identities immediately after the repair call. A
+        # MARKET TP may already be filled (therefore absent from openOrders), and
+        # a later SL/openOrders audit may fail or detect a resized position. Keep
+        # the last verified SL unchanged here; this is order-fill tracking only,
+        # not a declaration that the repaired protection set is healthy.
+        if matched_trade and isinstance(repaired_tp, list) and repaired_tp:
+            prior_tp_orders = matched_trade.get("tp_orders") if isinstance(matched_trade.get("tp_orders"), list) else []
+            merged_tp_orders = _merge_tp_tracking_orders(prior_tp_orders, repaired_tp)
+            tracking_saved = update_active_trade_protection(
+                symbol=bx_symbol, direction=direction, tp_orders=merged_tp_orders,
+                sl_result=matched_trade.get("sl_order", {}) if isinstance(matched_trade.get("sl_order"), dict) else {},
+                effective_tp_levels=matched_trade.get("effective_tp_levels") or res.get("effective_tp_levels"),
+                tp_mode=res.get("tp_mode") or matched_trade.get("active_tp_mode") or matched_trade.get("tp_mode"),
+                effective_weighted_rr=matched_trade.get("effective_weighted_rr"),
+                be_activated=be_activated,
+                tp_repair_state=str(res.get("tp_repair_state") or "attempted"),
+            )
+            record_action({
+                "record_type": "PROTECTION_REPAIR_TP_TRACKING_PERSISTED",
+                "event_id": matched_trade.get("event_id"),
+                "symbol": bx_symbol, "direction": direction,
+                "persisted": bool(tracking_saved),
+                "tracked_tp_order_ids": [str(x.get("order_id") or x.get("orderId") or "") for x in merged_tp_orders],
+                "ts": int(time.time() * 1000),
+            })
+
         # Verify the post-repair exchange state, not just the function's return.
         post_repair = get_open_protection_directional(
             bx_symbol, direction, timeout_sec=recon_timeout, retryable=False,
@@ -4827,13 +5004,7 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
             str(order.get("orderId") or order.get("order_id") or "")
             for order in actual_post_tps if isinstance(order, dict) and str(order.get("orderId") or order.get("order_id") or "")
         }
-        returned_success_tp_ids = {
-            str(order.get("order_id") or order.get("orderId") or "")
-            for order in repaired_tp
-            if isinstance(order, dict)
-            and str(order.get("status", "")).lower() in {"created", "already_exists", "new", "ok"}
-            and str(order.get("order_id") or order.get("orderId") or "")
-        } if isinstance(repaired_tp, list) else set()
+        returned_success_tp_ids = _returned_success_tp_ids(repaired_tp)
         missing_returned_tp_ids = sorted(returned_success_tp_ids - actual_post_tp_ids)
         record_action({
             "record_type": "PROTECTION_POST_REPAIR_AUDIT",
@@ -7596,7 +7767,7 @@ def main() -> None:
                     })
                 stats["sr_direction_prefilter_rejected"] = int(stats.get("sr_direction_prefilter_rejected", 0) or 0) + 1
 
-    opportunities, conflict_rejected = resolve_symbol_direction_conflicts(
+    opportunities, conflict_rejected = _resolve_opportunity_conflicts(
         opportunities, preserve_symbols=sr_prefilter_deferred_symbols,
     )
     stats["conflict_rejected"] = len(conflict_rejected)
@@ -8056,6 +8227,13 @@ def main() -> None:
                             requested_entry_price=_safe_float((execution_result.get("open_result") or {}).get("order_reference_price"), price) if isinstance(execution_result.get("open_result"), dict) else price,
                             entry_ts_ms=execution_result.get("fill_ts_ms"),
                             tp_repair_state=str(protection.get("tp_repair_state") or ("attempted" if protection.get("tp_orders") else "unknown")),
+                            manual_exit_order_id=(
+                                str((protection.get("emergency_close") or {}).get("order_id"))
+                                if isinstance(protection.get("emergency_close"), dict)
+                                and str((protection.get("emergency_close") or {}).get("status", "")).lower() == "closed"
+                                and (protection.get("emergency_close") or {}).get("order_id") not in (None, "")
+                                else None
+                            ),
                         )
                     except Exception as exc:
                         log.error("[TRACKER] Registration error for %s: %s", symbol, exc)

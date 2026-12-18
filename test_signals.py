@@ -328,7 +328,7 @@ def test_setup_and_tp_levels_symmetry():
     setup_long = build_event_setup({"direction": "LONG"}, df, entry_price=100.0)
     assert setup_long["invalidation_price"] < 100.0
     assert setup_long["target_price"] > 100.0
-    assert setup_long["planned_weighted_rr"] == pytest.approx(1.195)
+    assert setup_long["planned_weighted_rr"] == pytest.approx(1.11)
     sl_pct_l, tp_levels_l = build_tp_levels(setup_long, "LONG")
     assert sl_pct_l > 0
     assert len(tp_levels_l) == 2
@@ -338,7 +338,7 @@ def test_setup_and_tp_levels_symmetry():
     setup_short = build_event_setup({"direction": "SHORT"}, df, entry_price=100.0)
     assert setup_short["invalidation_price"] > 100.0
     assert setup_short["target_price"] < 100.0
-    assert setup_short["planned_weighted_rr"] == pytest.approx(1.195)
+    assert setup_short["planned_weighted_rr"] == pytest.approx(1.11)
     sl_pct_s, tp_levels_s = build_tp_levels(setup_short, "SHORT")
     assert sl_pct_s > 0
     assert len(tp_levels_s) == 2
@@ -2285,22 +2285,22 @@ def test_tighter_tp_levels_are_consistent_for_normal_and_squeeze():
 
     # Regular divergence setup
     div_setup = build_event_setup({"direction": "LONG", "event_type": "REGULAR_BULLISH_RSI"}, df, entry_price=100.0)
-    assert div_setup["target_rr"] == 1.45
-    assert div_setup["planned_weighted_rr"] == pytest.approx(1.195)
+    assert div_setup["target_rr"] == 1.35
+    assert div_setup["planned_weighted_rr"] == pytest.approx(1.11)
     sl_pct_div, tp_div = build_tp_levels(div_setup, "LONG", event_type="REGULAR_BULLISH_RSI")
     assert [x["leg"] for x in tp_div] == ["tp1", "tp2"]
-    assert tp_div[0]["pnl_pct"] == pytest.approx(sl_pct_div * 0.60)
-    assert tp_div[1]["pnl_pct"] == pytest.approx(sl_pct_div * 1.45)
+    assert tp_div[0]["pnl_pct"] == pytest.approx(sl_pct_div * 0.55)
+    assert tp_div[1]["pnl_pct"] == pytest.approx(sl_pct_div * 1.35)
     assert [x["close_fraction"] for x in tp_div] == pytest.approx([0.30, 0.70])
 
     # Squeeze setup
     sq_setup = build_event_setup({"direction": "LONG", "event_type": "VOLATILITY_SQUEEZE_RELEASE"}, df, entry_price=100.0)
-    assert sq_setup["target_rr"] == 1.45
-    assert sq_setup["planned_weighted_rr"] == pytest.approx(1.195)
+    assert sq_setup["target_rr"] == 1.35
+    assert sq_setup["planned_weighted_rr"] == pytest.approx(1.11)
     sl_pct_sq, tp_sq = build_tp_levels(sq_setup, "LONG", event_type="VOLATILITY_SQUEEZE_RELEASE")
     assert [x["leg"] for x in tp_sq] == ["tp1", "tp2"]
-    assert tp_sq[0]["pnl_pct"] == pytest.approx(sl_pct_sq * 0.60)
-    assert tp_sq[1]["pnl_pct"] == pytest.approx(sl_pct_sq * 1.45)
+    assert tp_sq[0]["pnl_pct"] == pytest.approx(sl_pct_sq * 0.55)
+    assert tp_sq[1]["pnl_pct"] == pytest.approx(sl_pct_sq * 1.35)
     assert tp_sq[0]["close_fraction"] == 0.30
     assert tp_sq[1]["close_fraction"] == 0.70
 
@@ -3662,6 +3662,9 @@ def _make_mitigation_fixture(with_bos: bool) -> pd.DataFrame:
     df.loc[110,["open","high","low","close"]]=[99.5,101.5,98.0,100.5]  # higher low (98 > 95)
     if with_bos:
         df.loc[113,["open","high","low","close"]]=[100.0,109.5,99.5,108.0]
+        # After BOS, price holds above the distal zone boundary without
+        # retesting the origin level until the final bar.
+        df.loc[114:138,["open","high","low","close"]]=[103.0,103.5,102.5,103.0]
     else:
         df.loc[113,["open","high","low","close"]]=[100.0,104.5,99.5,104.0]
     # Price returns to the origin open.
@@ -3685,6 +3688,21 @@ def test_mitigation_block_requires_origin_and_post_impulse_bos(monkeypatch):
     assert event["event_fact"]["zone_low"] == pytest.approx(101.5)
     assert event["event_fact"]["trigger_level"] == pytest.approx(102.0)
     assert event["event_fact"]["failure_swing_level"] == pytest.approx(98.0)
+
+
+def test_mitigation_block_rejects_intermediate_invalidation_and_prior_retest(monkeypatch):
+    import event_engine.signals as sig
+
+    monkeypatch.setattr(sig, "_atr", lambda d, n=14: pd.Series([1.0]*len(d), index=d.index, dtype=float))
+    monkeypatch.setattr(sig, "_pivots", lambda d, left=3, right=2: ([100, 110], [105]))
+
+    invalidated = _make_mitigation_fixture(True)
+    invalidated.loc[120, ["open", "high", "low", "close"]] = [101.0, 101.2, 100.8, 101.4]
+    assert sig.detect_mitigation_block(invalidated, "TEST", "1h") == []
+
+    already_retested = _make_mitigation_fixture(True)
+    already_retested.loc[120, ["open", "high", "low", "close"]] = [102.3, 102.8, 102.1, 102.5]
+    assert sig.detect_mitigation_block(already_retested, "TEST", "1h") == []
 
 
 def test_smc_detectors_fail_closed_on_incomplete_data():

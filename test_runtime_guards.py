@@ -2375,6 +2375,7 @@ def _make_mitigation_runtime_fixture(direction: str, *, sweep_before_break: bool
         df.loc[108, ["open","high","low","close"]] = [99.0, 101.0, 94.5 if sweep_before_break else 98.5, 100.0]
         df.loc[110, ["open","high","low","close"]] = [99.5, 101.5, 98.0, 100.5]
         df.loc[113, ["open","high","low","close"]] = [100.0, 109.5, 99.5, 108.0]
+        df.loc[114:138, ["open","high","low","close"]] = [103.0, 103.5, 102.5, 103.0]
         df.loc[139, ["open","high","low","close"]] = [102.0, 103.0, 101.9, 102.0]
     else:
         df.loc[100, ["open","high","low","close"]] = [104.0, 105.0, 103.5, 104.5]
@@ -2383,6 +2384,7 @@ def _make_mitigation_runtime_fixture(direction: str, *, sweep_before_break: bool
         df.loc[108, ["open","high","low","close"]] = [101.0, 105.5 if sweep_before_break else 102.0, 99.5, 101.0]
         df.loc[110, ["open","high","low","close"]] = [101.5, 102.0, 98.5, 100.5]
         df.loc[113, ["open","high","low","close"]] = [100.0, 100.5, 90.5, 92.0]
+        df.loc[114:138, ["open","high","low","close"]] = [96.0, 96.5, 95.5, 96.0]
         df.loc[139, ["open","high","low","close"]] = [97.0, 98.5, 96.5, 97.5]
     return df
 
@@ -2908,7 +2910,7 @@ def test_build_tp_levels_reflect_fixed_seven_percent_stop():
     }
     sl_pct, levels = build_tp_levels(setup, "LONG", event_type="DONCHIAN_RETEST_BREAKOUT")
     assert sl_pct == pytest.approx(7.0)
-    assert [x["pnl_pct"] for x in levels] == pytest.approx([4.2, 10.15])
+    assert [x["pnl_pct"] for x in levels] == pytest.approx([3.85, 9.45])
 
 def test_entry_quality_shadow_mode_does_not_reject(monkeypatch):
     import run_once as ro
