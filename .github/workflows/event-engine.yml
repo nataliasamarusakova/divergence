@@ -152,15 +152,15 @@ jobs:
       # Guarded VST forward collection: explicit portfolio limits remain active.
       PORTFOLIO_CAP_ENABLED: "true"
       RESEARCH_UNLIMITED_ENTRIES: "false"
-      MAX_ACTIVE_TRADES: "12"
-      MAX_ACTIVE_LONGS: "8"
-      MAX_ACTIVE_SHORTS: "8"
+      MAX_ACTIVE_TRADES: "62"
+      MAX_ACTIVE_LONGS: "31"
+      MAX_ACTIVE_SHORTS: "31"
       SYMBOL_ENTRY_COOLDOWN_MIN: "720"
       MAX_EVENT_AGE_MIN: "60"
       SQUEEZE_RELEASE_LOOKBACK_BARS: "4"
       MAX_TRADES_PER_CYCLE: "0"
-      MIN_VOLUME_24H: "25000000"
-      MIN_OPEN_INTEREST: "10000000"
+      MIN_VOLUME_24H: "20000000"
+      MIN_OPEN_INTEREST: "8000000"
       MAX_CANDIDATES: "0"
       KLINE_LIMIT_1H: "400"
       KLINE_LIMIT_15M: "250"
@@ -306,10 +306,14 @@ jobs:
           path: ${{ runner.temp }}/divergence-pytest-success
           key: ${{ steps.pytest-fingerprint.outputs.key }}
 
+      # The browser cache does not include Ubuntu system libraries. Refresh OS
+      # dependencies on every runner, then install the browser only on cache miss.
+      - name: Install Playwright system dependencies
+        run: playwright install-deps chromium
+
       - name: Install Playwright Chromium
         if: steps.cache-dependencies.outputs.cache-hit != 'true'
-        run: |
-          playwright install --with-deps chromium
+        run: playwright install chromium
 
       # Binance uses a userspace WireGuard HTTP proxy only. The proxy is scoped to
       # BinanceMarketClient; BingX, Coinalyze, Telegram, GitHub and git remain direct.
@@ -616,81 +620,97 @@ jobs:
               fi
             fi
 
-            # A remote update can overlap the scheduler snapshot. If the scheduler
-            # JSON is the only conflicted path, rebuild its max-watermark merge from
-            # the replayed local commit and latest origin/main, then continue rebase.
-            # Other runtime-file conflicts are not guessed: abort and preserve the
-            # snapshot as an artifact rather than retrying the same deterministic conflict.
+            # A remote update can overlap scheduler or WireProxy slot state.
+            # Rebuild only these two known schemas from REBASE_HEAD + origin/main;
+            # any other runtime-file conflict remains fail-closed.
             if ! git rebase origin/main; then
               conflict_paths="$(git diff --name-only --diff-filter=U | sort)"
-              if [ "$conflict_paths" = "data/timeframe_scan_state.json" ]; then
-                echo "[COMMIT_STATE] Resolving scheduler-state conflict with max-watermark merge"
-                if python - <<'PY'
+              if python - "$conflict_paths" <<'PY'
           import json
           import subprocess
+          import sys
           from pathlib import Path
 
-          state_path = "data/timeframe_scan_state.json"
+          conflict_paths = {line.strip() for line in sys.argv[1].splitlines() if line.strip()}
+          allowed_paths = {"data/timeframe_scan_state.json", "data/vpn_state.json"}
+          if not conflict_paths or not conflict_paths.issubset(allowed_paths):
+              raise SystemExit(f"[COMMIT_STATE] unsupported rebase conflict paths: {sorted(conflict_paths)}")
 
-          def read_ref(ref):
-              raw = subprocess.check_output(["git", "show", f"{ref}:{state_path}"], text=True)
+          def read_ref(ref, path):
+              raw = subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True)
               value = json.loads(raw)
-              if not isinstance(value, dict) or value.get("version") != 2 or not isinstance(value.get("symbols"), dict):
-                  raise SystemExit(f"[COMMIT_STATE] invalid scheduler state at {ref}")
+              if not isinstance(value, dict):
+                  raise SystemExit(f"[COMMIT_STATE] invalid object at {ref}:{path}")
               return value
 
-          local = read_ref("REBASE_HEAD")
-          remote = read_ref("origin/main")
-          merged = {"version": 2, "symbols": {}}
-          for symbol in sorted(set(local["symbols"]) | set(remote["symbols"])):
-              lrec = local["symbols"].get(symbol)
-              rrec = remote["symbols"].get(symbol)
-              lrec = lrec if isinstance(lrec, dict) else {}
-              rrec = rrec if isinstance(rrec, dict) else {}
-              out = {}
-              for tf in ("1h", "4h"):
-                  candidates = []
-                  for rec in (lrec, rrec):
-                      try:
-                          value = int(rec.get(tf))
-                      except (TypeError, ValueError):
-                          continue
-                      candidates.append(value)
-                  if candidates:
-                      out[tf] = max(candidates)
-              try:
-                  lts = int(lrec.get("updated_ts", 0) or 0)
-              except (TypeError, ValueError):
-                  lts = 0
-              try:
-                  rts = int(rrec.get("updated_ts", 0) or 0)
-              except (TypeError, ValueError):
-                  rts = 0
-              if max(lts, rts) > 0:
-                  out["updated_ts"] = max(lts, rts)
-              if out:
-                  merged["symbols"][symbol] = out
+          if "data/timeframe_scan_state.json" in conflict_paths:
+              path = "data/timeframe_scan_state.json"
+              local = read_ref("REBASE_HEAD", path)
+              remote = read_ref("origin/main", path)
+              if local.get("version") != 2 or not isinstance(local.get("symbols"), dict):
+                  raise SystemExit("[COMMIT_STATE] invalid local scheduler state")
+              if remote.get("version") != 2 or not isinstance(remote.get("symbols"), dict):
+                  raise SystemExit("[COMMIT_STATE] invalid remote scheduler state")
+              merged = {"version": 2, "symbols": {}}
+              for symbol in sorted(set(local["symbols"]) | set(remote["symbols"])):
+                  lrec = local["symbols"].get(symbol)
+                  rrec = remote["symbols"].get(symbol)
+                  lrec = lrec if isinstance(lrec, dict) else {}
+                  rrec = rrec if isinstance(rrec, dict) else {}
+                  out = {}
+                  for tf in ("1h", "4h"):
+                      candidates = []
+                      for rec in (lrec, rrec):
+                          try:
+                              candidates.append(int(rec.get(tf)))
+                          except (TypeError, ValueError):
+                              pass
+                      if candidates:
+                          out[tf] = max(candidates)
+                  try:
+                      lts = int(lrec.get("updated_ts", 0) or 0)
+                  except (TypeError, ValueError):
+                      lts = 0
+                  try:
+                      rts = int(rrec.get("updated_ts", 0) or 0)
+                  except (TypeError, ValueError):
+                      rts = 0
+                  if max(lts, rts) > 0:
+                      out["updated_ts"] = max(lts, rts)
+                  if out:
+                      merged["symbols"][symbol] = out
+              Path(path).write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+              print(f"[COMMIT_STATE] merged scheduler symbols={len(merged['symbols'])}")
 
-          Path(state_path).write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-          print(f"[COMMIT_STATE] conflict merge local={len(local['symbols'])} remote={len(remote['symbols'])} merged={len(merged['symbols'])}")
+          if "data/vpn_state.json" in conflict_paths:
+              path = "data/vpn_state.json"
+              local = read_ref("REBASE_HEAD", path)
+              remote = read_ref("origin/main", path)
+              allowed_slots = {"WIREGUARD_CONF", "WIREGUARD_CONF1", "WIREGUARD_CONF2"}
+              if local.get("active_slot") not in allowed_slots:
+                  local = {}
+              if remote.get("active_slot") not in allowed_slots:
+                  remote = {}
+              # ISO-8601 UTC timestamps are lexically sortable at fixed precision.
+              chosen = local if str(local.get("last_success_at") or "") >= str(remote.get("last_success_at") or "") else remote
+              merged = {key: chosen[key] for key in ("active_slot", "last_switch_at", "last_success_at", "switch_count") if key in chosen}
+              if merged and merged.get("active_slot") not in allowed_slots:
+                  raise SystemExit("[COMMIT_STATE] merged VPN state has invalid active_slot")
+              Path(path).write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+              print(f"[COMMIT_STATE] merged VPN slot state active_slot={merged.get('active_slot', '<none>')}")
           PY
-                then
-                  git add -f data/timeframe_scan_state.json
-                  if GIT_EDITOR=true git rebase --continue; then
-                    echo "[COMMIT_STATE] Scheduler-state conflict resolved; continuing push attempt"
-                  else
-                    git rebase --abort 2>/dev/null || true
-                    echo "[COMMIT_STATE] ERROR: could not continue after scheduler-state merge" >&2
-                    break
-                  fi
+              then
+                for path in $conflict_paths; do git add -f -- "$path"; done
+                if GIT_EDITOR=true git rebase --continue; then
+                  echo "[COMMIT_STATE] supported runtime-state conflict(s) resolved; continuing push attempt"
                 else
                   git rebase --abort 2>/dev/null || true
-                  echo "[COMMIT_STATE] ERROR: scheduler-state conflict merge failed; preserving snapshot artifact" >&2
+                  echo "[COMMIT_STATE] ERROR: could not continue after runtime-state merge" >&2
                   break
                 fi
               else
                 git rebase --abort 2>/dev/null || true
-                echo "[COMMIT_STATE] ERROR: unsupported rebase conflict paths: ${conflict_paths:-<unknown>}" >&2
+                echo "[COMMIT_STATE] ERROR: unsupported or invalid runtime-state conflict; preserving snapshot artifact" >&2
                 break
               fi
             fi
