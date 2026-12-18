@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
@@ -77,13 +78,26 @@ def _atomic_empty_file(path: Path) -> None:
             pass
 
 
+def _archive_sort_key(path: Path) -> tuple[str, int, str]:
+    """Sort archives by UTC timestamp, then numeric collision suffix.
+
+    A plain lexicographic sort places ``...Z-1`` before ``...Z`` because the
+    suffix hyphen sorts before the filename dot. Treat the unsuffixed archive
+    as suffix zero and parse numeric suffixes explicitly.
+    """
+    match = re.fullmatch(r"actions-(\d{8}T\d{6}\.\d{6}Z)(?:-(\d+))?\.jsonl\.gz", path.name)
+    if not match:
+        return ("", -1, path.name)
+    return (match.group(1), int(match.group(2) or 0), path.name)
+
+
 def _latest_matching_archive(
     archive_dir: Path,
     source_size: int,
     source_hash: str,
 ) -> Path | None:
     """Detect the crash window where a verified archive exists but source wasn't cleared."""
-    archives = sorted(archive_dir.glob("actions-*.jsonl.gz"))
+    archives = sorted(archive_dir.glob("actions-*.jsonl.gz"), key=_archive_sort_key)
     if not archives:
         return None
     latest = archives[-1]
@@ -187,7 +201,7 @@ def rotate_jsonl_gzip(
 
 def _active_is_latest_archive(path: Path, archive_dir: Path) -> bool:
     """Return True only for the exact duplicate caused by an interrupted rotation."""
-    archives = sorted(archive_dir.glob("actions-*.jsonl.gz"))
+    archives = sorted(archive_dir.glob("actions-*.jsonl.gz"), key=_archive_sort_key)
     if not archives or not path.exists():
         return False
     try:

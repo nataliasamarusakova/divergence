@@ -17,6 +17,7 @@ from decimal import (
     InvalidOperation,
     ROUND_DOWN,
     ROUND_FLOOR,
+    ROUND_HALF_UP,
 )
 from typing import Any
 
@@ -1342,6 +1343,47 @@ def get_open_orders_snapshot(
     return {"status": "ok", "orders": [dict(order) for order in orders], "source": "account_open_orders_snapshot", **diag}
 
 
+def _first_nonnegative_order_value(order: dict, keys: tuple[str, ...] | list[str]) -> Decimal | None:
+    """Return the first positive order quantity across exchange aliases.
+
+    BingX conditional-order payloads can expose a zero in an earlier alias
+    (notably ``executedQty``) while a later cumulative/trigger alias contains
+    the actual fill. Positive values therefore take precedence over zeros.
+    Malformed-only evidence remains UNKNOWN (None), never a fabricated zero.
+    """
+    if not isinstance(order, dict):
+        return None
+    saw_zero = False
+    saw_malformed = False
+    for key in keys:
+        if key not in order:
+            continue
+        raw = order.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            value = Decimal(str(raw))
+        except (InvalidOperation, TypeError, ValueError):
+            saw_malformed = True
+            continue
+        if not value.is_finite() or value < 0:
+            saw_malformed = True
+            continue
+        try:
+            finite_as_float = math.isfinite(float(value))
+        except (OverflowError, ValueError):
+            finite_as_float = False
+        if not finite_as_float:
+            saw_malformed = True
+            continue
+        if value > 0:
+            return value
+        saw_zero = True
+    if saw_malformed:
+        return None
+    return Decimal("0") if saw_zero else None
+
+
 def _query_order(
     symbol: str, *, order_id: str | int | None = None, client_order_id: str | None = None,
     timeout_sec: float | None = None,
@@ -1415,36 +1457,9 @@ def _query_order(
         return 0.0
 
     def _first_nonnegative_float(*keys: str) -> float | None:
-        """Return an explicit finite non-negative exchange value, else None.
-
-        Missing/malformed execution quantity is UNKNOWN, not a confirmed zero.
-        This distinction is safety-critical because entry retry is allowed only
-        after the exchange explicitly confirms that no quantity was executed.
-        """
-        saw_explicit_zero = False
-        saw_malformed_value = False
-        for key in keys:
-            if key not in order:
-                continue
-            raw = order.get(key)
-            if raw in (None, ""):
-                continue
-            try:
-                value = float(raw)
-            except (TypeError, ValueError, OverflowError):
-                saw_malformed_value = True
-                continue
-            if not math.isfinite(value) or value < 0:
-                saw_malformed_value = True
-                continue
-            if value > 0:
-                # Some BingX conditional-order payloads expose executedQty=0
-                # while stopExecutedQty/cumulatedQuantity reports the fill.
-                return value
-            saw_explicit_zero = True
-        if saw_malformed_value:
-            return None
-        return 0.0 if saw_explicit_zero else None
+        """Return positive alias evidence before explicit zero; malformed is UNKNOWN."""
+        value = _first_nonnegative_order_value(order, keys)
+        return float(value) if value is not None else None
 
     executed_qty = _first_nonnegative_float("executedQty", "cumQty", "stopExecutedQty", "executedQuantity", "cumulatedQuantity")
     avg_price = _first_positive_float("avgPrice", "avgFillPrice", "fillAvgPrice", "averagePrice", "executedAvgPrice")
@@ -2543,14 +2558,15 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str, *, pre
         ack_order_id = None
         linked_client_order_id = client_order_id
         if not transport_error:
-            data = response.get("data") or {} if isinstance(response, dict) else {}
-            order = data.get("order") or {} if isinstance(data, dict) else {}
+            raw_data = response.get("data") if isinstance(response, dict) else None
+            data = raw_data if isinstance(raw_data, dict) else {}
+            raw_order = data.get("order")
+            order = raw_order if isinstance(raw_order, dict) else {}
             ack_order_id = (
                 order.get("orderId") or order.get("orderID")
                 or data.get("orderId") or data.get("orderID")
-            ) if isinstance(data, dict) else None
-            if isinstance(order, dict):
-                linked_client_order_id = str(order.get("clientOrderId") or client_order_id)
+            )
+            linked_client_order_id = str(order.get("clientOrderId") or client_order_id)
 
         log_method = "[BINGX] Resolving MARKET entry %s for %s (%s)..."
         log.warning(log_method, client_order_id, bx, "transport error" if transport_error else "POST acknowledgement")
@@ -3554,7 +3570,20 @@ def _allocate_tp_quantities(
         raise ValueError("fractions must be positive")
 
     step = Decimal(1).scaleb(-precision) if precision >= 0 else Decimal("1")
-    pos = Decimal(str(position_qty))
+
+    def _snap_float_dust(value: Decimal) -> Decimal:
+        """Snap only IEEE-754 representation dust to the nearest exchange step."""
+        nearest = value.quantize(step, rounding=ROUND_HALF_UP)
+        try:
+            ulp_tolerance = Decimal(str(math.ulp(float(value)))) * Decimal("2")
+        except (OverflowError, ValueError):
+            ulp_tolerance = Decimal("0")
+        tolerance = max(step * Decimal("1e-9"), ulp_tolerance)
+        if abs(value - nearest) <= tolerance:
+            return nearest
+        return value
+
+    pos = _snap_float_dust(Decimal(str(position_qty)))
     min_q = Decimal(str(max(min_qty, 0.0)))
     min_leg = max(step, min_q)
 
@@ -3567,7 +3596,10 @@ def _allocate_tp_quantities(
                 value = Decimal(str(raw_qty))
             except (InvalidOperation, TypeError, ValueError):
                 raise ValueError("invalid fixed TP quantity")
-            if not value.is_finite() or value < min_leg:
+            if not value.is_finite():
+                raise ValueError("fixed TP quantity is non-finite or below exchange minimum")
+            value = _snap_float_dust(value)
+            if value < min_leg:
                 raise ValueError("fixed TP quantity is non-finite or below exchange minimum")
             if value != value.quantize(step, rounding=ROUND_DOWN):
                 raise ValueError("fixed TP quantity exceeds exchange quantity precision")
@@ -4569,6 +4601,8 @@ def ensure_directional_protection(
                 tp_results.append({
                     "leg": leg,
                     "status": "created",
+                    "order_type": "MARKET",
+                    "immediate_market": True,
                     "order_id": str(order.get("orderId", "")),
                     "client_order_id": order.get("clientOrderId") or None,
                     "price": current_price,

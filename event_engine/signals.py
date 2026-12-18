@@ -1198,8 +1198,17 @@ def detect_mitigation_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h'
                 zone_hi = float(d['high'].iloc[origin_i]); zone_lo = float(d['low'].iloc[origin_i])
                 level = float(d['open'].iloc[origin_i])
                 touched = float(d['low'].iloc[-1]) <= level * (1 + return_tolerance_pct / 100.0)
+                intermediate = d.iloc[bos_i + 1:last]
+                invalidated_before_retest = (
+                    not intermediate.empty
+                    and bool((intermediate['close'].astype(float) <= zone_lo).any())
+                )
+                retested_earlier = (
+                    not intermediate.empty
+                    and bool((intermediate['low'].astype(float) <= level * (1 + return_tolerance_pct / 100.0)).any())
+                )
                 still_valid = float(d['close'].iloc[-1]) > zone_lo
-                if touched and still_valid:
+                if touched and still_valid and not invalidated_before_retest and not retested_earlier:
                     ok, atr = _body_displacement_ok(bos_i)
                     ts = int(d['close_time'].iloc[-1])
                     return [_make_event(symbol, timeframe, 'MITIGATION_BLOCK_BULLISH', 'LONG', ts,
@@ -1248,8 +1257,17 @@ def detect_mitigation_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h'
                 zone_hi = float(d['high'].iloc[origin_i]); zone_lo = float(d['low'].iloc[origin_i])
                 level = float(d['open'].iloc[origin_i])
                 touched = float(d['high'].iloc[-1]) >= level * (1 - return_tolerance_pct / 100.0)
+                intermediate = d.iloc[bos_i + 1:last]
+                invalidated_before_retest = (
+                    not intermediate.empty
+                    and bool((intermediate['close'].astype(float) >= zone_hi).any())
+                )
+                retested_earlier = (
+                    not intermediate.empty
+                    and bool((intermediate['high'].astype(float) >= level * (1 - return_tolerance_pct / 100.0)).any())
+                )
                 still_valid = float(d['close'].iloc[-1]) < zone_hi
-                if touched and still_valid:
+                if touched and still_valid and not invalidated_before_retest and not retested_earlier:
                     ok, atr = _body_displacement_ok(bos_i)
                     ts = int(d['close_time'].iloc[-1])
                     return [_make_event(symbol, timeframe, 'MITIGATION_BLOCK_BEARISH', 'SHORT', ts,

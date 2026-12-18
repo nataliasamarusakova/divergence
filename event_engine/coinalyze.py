@@ -567,6 +567,11 @@ def fetch_data() -> list[CoinalyzeRow]:
                         break
                     if actual_page_num <= page_num:
                         continue
+                    # Numbered links may expose a sparse window (1 2 3 4 5 ... 12).
+                    # Never jump over hidden pages: stop direct navigation at the first
+                    # gap and continue sequentially from the current page via Next.
+                    if actual_page_num != page_num + 1:
+                        break
                     try:
                         html = _load_page_with_retry(page, url)
                         rows = parse_table(html)
@@ -581,11 +586,10 @@ def fetch_data() -> list[CoinalyzeRow]:
                     except Exception as exc:
                         page_errors.append({"page": actual_page_num, "url": url, "error": str(exc)[:200]})
                         log.exception("[COINALYZE] Page %d failed", actual_page_num)
-                        # The current browser page may be in an unknown state;
-                        # do not pretend subsequent click navigation is reliable.
+                        # A failed direct navigation leaves the browser state unknown.
                         break
 
-            if page.query_selector(".pagination") is not None:
+            if not page_errors and page.query_selector(".pagination") is not None:
                 while page_num < MAX_PAGES:
                     try:
                         advanced = click_next_page(page, page_num)

@@ -8,6 +8,7 @@ import math
 import os
 import time
 import uuid
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from event_engine.bingx import (
     _post_protection_order_verified,
     _cancel_protection_order_verified,
     emergency_close_position,
+    _first_nonnegative_order_value,
 )
 from event_engine.telegram import send_detailed
 from event_engine.formatting import format_price, format_rr, format_telegram_symbol
@@ -41,6 +43,27 @@ from event_engine.json_safe import json_safe
 from event_engine.paths import DATA_DIR
 
 log = logging.getLogger("event_engine.tracker")
+
+
+def _quantity_decimal(value: Any, precision: int | None = None) -> Decimal:
+    """Use decimal quantity arithmetic and snap only float-ULP dust to exchange step."""
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"invalid quantity: {value!r}")
+    if not result.is_finite():
+        raise ValueError(f"non-finite quantity: {value!r}")
+    if precision is not None and precision >= 0:
+        step = Decimal(1).scaleb(-precision)
+        nearest = result.quantize(step, rounding=ROUND_HALF_UP)
+        try:
+            ulp_tolerance = Decimal(str(math.ulp(float(result)))) * Decimal("2")
+        except (OverflowError, ValueError):
+            ulp_tolerance = Decimal("0")
+        tolerance = max(step * Decimal("1e-9"), ulp_tolerance)
+        if abs(result - nearest) <= tolerance:
+            result = nearest
+    return result
 
 
 def _format_exchange_response_diagnostics(response: Any) -> str:
@@ -453,6 +476,8 @@ def _load_active_trades() -> dict[str, dict]:
             t.setdefault("sl_order_history", [])
             tp_order_count = len(t["tp_orders"])
             t.setdefault("tp_mode", "single_tp" if tp_order_count == 1 else ("two_tp" if tp_order_count == 2 else "multi_tp"))
+            t.setdefault("tp_mode_at_entry", t.get("tp_mode"))
+            t.setdefault("active_tp_mode", t.get("tp_mode"))
             t.setdefault("effective_tp_levels", t.get("tp_levels", []))
             t.setdefault("effective_weighted_rr", t.get("planned_weighted_rr", 1.6625))
             t.setdefault("close_journal_pending", False)
@@ -1655,7 +1680,12 @@ def update_active_trade_protection(
                 elif not isinstance(trade.get("effective_tp_levels"), list) or not trade.get("effective_tp_levels"):
                     trade["effective_tp_levels"] = effective_tp_levels
             if tp_mode:
-                trade["tp_mode"] = tp_mode
+                # tp_mode is the original entry profile used by analytics. The
+                # currently live leg count may shrink after TP1; track that
+                # separately so recovery does not rewrite the trade's history.
+                trade.setdefault("tp_mode_at_entry", trade.get("tp_mode", tp_mode))
+                trade.setdefault("tp_mode", tp_mode)
+                trade["active_tp_mode"] = tp_mode
             if effective_weighted_rr is not None:
                 trade["effective_weighted_rr"] = _safe_float(effective_weighted_rr, 1.6625)
             if be_activated is not None:
@@ -1721,6 +1751,7 @@ def register_active_trade(
     be_activated: bool = False,
     be_activation_ts: int | None = None,
     tp_repair_state: str = "unknown",
+    manual_exit_order_id: str | None = None,
 ) -> None:
     direction = _normalize_direction(direction)
     trades = _load_active_trades()
@@ -1786,6 +1817,7 @@ def register_active_trade(
         "be_required": False,
         "be_last_error": None,
         "sl_order_history": [],
+        "manual_exit_order_id": str(manual_exit_order_id) if manual_exit_order_id not in (None, "") else None,
         "peak_pnl_pct": 0.0,
         "mae_pct": 0.0,
         "max_drawdown_pct": 0.0,
@@ -1804,6 +1836,8 @@ def register_active_trade(
         "tp_levels": setup_metrics["tp_levels"],
         "effective_tp_levels": setup_metrics["effective_tp_levels"],
         "tp_mode": setup_metrics["tp_mode"],
+        "tp_mode_at_entry": setup_metrics["tp_mode"],
+        "active_tp_mode": setup_metrics["tp_mode"],
         "effective_weighted_rr": setup_metrics["effective_weighted_rr"],
         "tp_filled_qty": {},
         "tp_filled_qty_by_order": {
@@ -2628,6 +2662,43 @@ def _get_filled_sl_from_trade(symbol: str, trade: dict) -> tuple[float | None, s
             order_id, symbol,
         )
     return None, None
+
+
+def _get_filled_manual_exit_from_trade(
+    symbol: str, trade: dict, expected_qty: float,
+) -> tuple[float | None, str | None, float | None]:
+    """Verify a persisted emergency MARKET-exit order using exact fill evidence."""
+    order_id = str(trade.get("manual_exit_order_id") or "").strip()
+    expected = abs(_safe_float(expected_qty, 0.0))
+    if not order_id or expected <= 0 or not math.isfinite(expected):
+        return None, None, None
+    try:
+        info = get_order(symbol, order_id)
+    except Exception as exc:
+        log.warning("[TRACKER_EXIT] manual exit order lookup failed %s order=%s: %s", symbol, order_id, exc)
+        return None, None, None
+    if not isinstance(info, dict) or str(info.get("status", "")).lower() != "ok":
+        return None, None, None
+    if str(info.get("order_status") or "").upper() != "FILLED":
+        return None, None, None
+    executed_qty = _safe_float(info.get("executed_qty"), 0.0)
+    qty_tolerance = max(1e-8, expected * 1e-8)
+    if executed_qty <= 0 or abs(executed_qty - expected) > qty_tolerance:
+        log.warning(
+            "[TRACKER_EXIT] manual exit quantity does not exactly cover residual %s order=%s executed=%.12g expected=%.12g",
+            symbol, order_id, executed_qty, expected,
+        )
+        return None, None, None
+    price = _safe_float(info.get("avg_price"), 0.0)
+    if price <= 0 or not math.isfinite(price):
+        price, _source = _get_order_vwap_from_actual_fills(
+            symbol, str(trade.get("direction") or "").upper(), order_id,
+            int(_safe_float(trade.get("entry_ts"), 0.0)), executed_qty,
+            info.get("raw_order") if isinstance(info.get("raw_order"), dict) else None,
+        )
+    if price is None or not math.isfinite(price) or price <= 0:
+        return None, None, None
+    return float(price), order_id, executed_qty
 
 
 def _stop_price_for_order(trade: dict, order_id: str | None) -> float | None:
@@ -3789,7 +3860,12 @@ def update_active_trades() -> None:
             direction = _normalize_direction(trade.get("direction", ""))
             entry_price = _safe_float(trade.get("entry_price"))
             init_qty = abs(_safe_float(trade.get("initial_qty")))
-            rem_qty = max(0.0, _safe_float(trade.get("remaining_qty")))
+            try:
+                contract_meta = get_contract(symbol) or {}
+                quantity_precision = int(contract_meta.get("quantityPrecision")) if contract_meta.get("quantityPrecision") is not None else None
+            except Exception:
+                quantity_precision = None
+            rem_qty = float(max(Decimal("0"), _quantity_decimal(trade.get("remaining_qty", 0.0), quantity_precision)))
             entry_ts = int(_safe_float(trade.get("entry_ts")))
 
             if not symbol or entry_price <= 0 or init_qty <= 0:
@@ -3797,15 +3873,18 @@ def update_active_trades() -> None:
                 continue
 
             hit_legs = set(trade.get("hit_legs", []))
-            filled_by_leg = {str(k): max(0.0, _safe_float(v)) for k, v in (trade.get("tp_filled_qty", {}) or {}).items()}
+            filled_by_leg = {
+                str(k): float(max(Decimal("0"), _quantity_decimal(v, quantity_precision)))
+                for k, v in (trade.get("tp_filled_qty", {}) or {}).items()
+            }
             raw_filled_by_order = trade.get("tp_filled_qty_by_order")
             filled_by_order = {
-                str(k): max(0.0, _safe_float(v))
+                str(k): float(max(Decimal("0"), _quantity_decimal(v, quantity_precision)))
                 for k, v in (raw_filled_by_order.items() if isinstance(raw_filled_by_order, dict) else [])
                 if str(k).strip()
             }
             ledger_schema = int(_safe_float(trade.get("tp_fill_ledger_schema_version"), 0.0))
-            realized_qty = max(0.0, _safe_float(trade.get("realized_pnl_qty", 0.0)))
+            realized_qty = float(max(Decimal("0"), _quantity_decimal(trade.get("realized_pnl_qty", 0.0), quantity_precision)))
             realized_weighted = _safe_float(trade.get("realized_pnl_weighted_sum", 0.0))
 
             pos = get_position_directional(symbol, direction)
@@ -3977,7 +4056,7 @@ def update_active_trades() -> None:
             # A single-TP profile activates only when its sole TP order fills;
             # current fallback is TP1, while TP2/TP3 remain legacy-compatible.
             hit_legs = {str(x).lower() for x in trade.get("hit_legs", []) if x}
-            is_single_tp = trade.get("tp_mode") == "single_tp"
+            is_single_tp = trade.get("active_tp_mode", trade.get("tp_mode")) == "single_tp"
             should_move_to_be = _be_milestone_reached(hit_legs, is_single_tp)
             if should_move_to_be and not trade.get("be_activated") and rem_qty > 0 and pos_status != "not_found":
                 old_sl = trade.get("sl_order", {}) if isinstance(trade.get("sl_order"), dict) else {}
@@ -4093,7 +4172,41 @@ def update_active_trades() -> None:
                     )
                     continue
 
-                delta_qty = max(0.0, executed_qty - previous_qty)
+                raw_order = order_info.get("raw_order") if isinstance(order_info.get("raw_order"), dict) else {}
+                raw_aliases = (
+                    "executedQty", "cumQty", "stopExecutedQty",
+                    "executedQuantity", "cumulatedQuantity",
+                )
+                raw_alias_value = _first_nonnegative_order_value(raw_order, raw_aliases)
+                raw_alias_present = any(
+                    key in raw_order and raw_order.get(key) not in (None, "")
+                    for key in raw_aliases
+                )
+                try:
+                    normalized_executed_decimal = _quantity_decimal(raw_executed_qty, quantity_precision)
+                    if raw_alias_value is not None and raw_alias_value > 0:
+                        executed_qty_decimal = _quantity_decimal(raw_alias_value, quantity_precision)
+                    elif normalized_executed_decimal > 0:
+                        # Preserve the already-normalized positive exchange value;
+                        # an earlier raw zero alias must never erase a real fill.
+                        executed_qty_decimal = normalized_executed_decimal
+                    elif raw_alias_value == 0:
+                        executed_qty_decimal = Decimal("0")
+                    elif raw_alias_present:
+                        raise ValueError("raw execution quantity aliases are malformed or contradictory")
+                    else:
+                        executed_qty_decimal = normalized_executed_decimal
+                    previous_qty_decimal = _quantity_decimal(previous_qty, quantity_precision)
+                except ValueError:
+                    log.warning(
+                        "[TRACKER_TP] %s %s %s has invalid decimal executedQty; deferring quantity reconciliation",
+                        symbol, direction, leg,
+                    )
+                    continue
+                executed_qty = float(executed_qty_decimal)
+                previous_qty = float(previous_qty_decimal)
+                delta_qty_decimal = max(Decimal("0"), executed_qty_decimal - previous_qty_decimal)
+                delta_qty = float(delta_qty_decimal)
                 original_qty = max(
                     0.0,
                     _safe_float(order_info.get("orig_qty"), 0.0)
@@ -4119,7 +4232,7 @@ def update_active_trades() -> None:
                 )
 
                 if delta_qty <= 0:
-                    filled_by_order[order_key] = max(previous_qty, executed_qty)
+                    filled_by_order[order_key] = float(max(previous_qty_decimal, executed_qty_decimal))
                     if leg_fully_executed:
                         hit_legs.add(leg)
                     continue
@@ -4155,11 +4268,13 @@ def update_active_trades() -> None:
                     )
                     continue
 
-                rem_qty = max(0.0, rem_qty - delta_qty)
-                realized_qty += delta_qty
+                rem_qty = float(max(Decimal("0"), _quantity_decimal(rem_qty, quantity_precision) - delta_qty_decimal))
+                realized_qty = float(_quantity_decimal(realized_qty, quantity_precision) + delta_qty_decimal)
                 realized_weighted += delta_qty * pnl_tp
-                filled_by_order[order_key] = max(previous_qty, executed_qty)
-                filled_by_leg[leg] = max(0.0, _safe_float(filled_by_leg.get(leg, 0.0))) + delta_qty
+                filled_by_order[order_key] = float(max(previous_qty_decimal, executed_qty_decimal))
+                filled_by_leg[leg] = float(
+                    _quantity_decimal(filled_by_leg.get(leg, 0.0), quantity_precision) + delta_qty_decimal
+                )
 
                 trade["remaining_qty"] = rem_qty
                 trade["realized_pnl_qty"] = realized_qty
@@ -4199,7 +4314,7 @@ def update_active_trades() -> None:
                     except Exception as exc:
                         log.error("[TELEGRAM] TP notification queue error %s %s %s: %s", symbol, leg, event_id, exc)
 
-                    is_single_tp = trade.get("tp_mode") == "single_tp"
+                    is_single_tp = trade.get("active_tp_mode", trade.get("tp_mode")) == "single_tp"
                     should_move_to_be = _be_milestone_reached(hit_legs, is_single_tp)
                     if should_move_to_be and not trade.get("be_activated") and rem_qty > 0 and pos_status != "not_found":
                         old_sl = trade.get("sl_order", {}) if isinstance(trade.get("sl_order"), dict) else {}
@@ -4284,6 +4399,16 @@ def update_active_trades() -> None:
             sl_order_id = trade.get("sl_order", {}).get("order_id") if isinstance(trade.get("sl_order"), dict) else None
 
             sl_exit_price, filled_sl_id = _get_filled_sl_from_trade(symbol, trade)
+            manual_exit_price = _safe_float(trade.get("manual_exit_price"), 0.0)
+            if sl_exit_price is None and manual_exit_price <= 0 and not closed_by_tp:
+                manual_price, manual_order_id, manual_qty = _get_filled_manual_exit_from_trade(
+                    symbol, trade, rem_qty,
+                )
+                if manual_price is not None:
+                    manual_exit_price = manual_price
+                    trade["manual_exit_price"] = manual_price
+                    trade["manual_exit_fill_qty"] = manual_qty
+                    trade["manual_exit_order_id"] = manual_order_id
             filled_sl_raw_order = None
             if filled_sl_id:
                 try:
@@ -4311,16 +4436,15 @@ def update_active_trades() -> None:
                     exit_reason = "BREAK_EVEN"
                 else:
                     exit_reason = "STOP_LOSS"
+            elif manual_exit_price > 0:
+                exit_price = manual_exit_price
+                exit_price_source = "MANUAL_EXECUTION"
+                exit_reason = "MANUAL_EXIT"
             else:
                 exit_reason = "POSITION_CLOSED"
 
             if trade.get("manual_exit_reason"):
                 exit_reason = str(trade.get("manual_exit_reason"))
-
-            manual_exit_price = _safe_float(trade.get("manual_exit_price"), 0.0)
-            if manual_exit_price > 0:
-                exit_price = manual_exit_price
-                exit_price_source = "MANUAL_EXECUTION"
 
             tp_closed_qty = realized_qty
             residual_qty = rem_qty if position_gone and rem_qty > 0 and init_qty > 0 else 0.0
@@ -4504,7 +4628,8 @@ def update_active_trades() -> None:
                         "stop_slippage_reference_price": slippage_reference_price,
                         "stop_slippage_reference_source": slippage_reference_source,
                         "execution_anomaly": execution_anomaly,
-                        "tp_mode": trade.get("tp_mode", "two_tp"),
+                        "tp_mode": trade.get("tp_mode_at_entry", trade.get("tp_mode", "two_tp")),
+                        "active_tp_mode": trade.get("active_tp_mode", trade.get("tp_mode", "two_tp")),
                         "effective_tp_levels": trade.get("effective_tp_levels", []),
                         "peak_pnl_pct": _safe_float(trade.get("peak_pnl_pct")),
                         "mae_pct": _safe_float(trade.get("mae_pct")),

@@ -32,8 +32,8 @@ SR_SOURCE_INTERVAL_MS = 60 * 60 * 1000
 # Binance Futures does not provide a native 3h kline interval. Use its native 1h
 # contract candles and aggregate only complete UTC-aligned groups of three.
 SR_SOURCE_KLINE_LIMIT_1H = max(300, min(1500, int(os.environ.get("AJAY_SR_KLINE_LIMIT_1H", "1000"))))
-# User-approved hard rule: candidate must be within 5% of nearest actionable zone.
-SR_DIRECTIONAL_MAX_DISTANCE_PCT = 5.0
+# User-approved hard rule: candidate must be within 3% of nearest actionable zone.
+SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.0
 SR_SWING_LENGTH = max(1, int(os.environ.get("AJAY_SR_SWING_LENGTH", "10")))
 SR_HISTORY_TO_KEEP = max(5, min(50, int(os.environ.get("AJAY_SR_HISTORY_TO_KEEP", "20"))))
 SR_BOX_WIDTH = float(os.environ.get("AJAY_SR_BOX_WIDTH", "2.5"))
@@ -415,7 +415,7 @@ def evaluate_sr_directional_zone(
             "current_price": price,
             "direction": d,
         }
-    # The user-specified 5% rule is a hard invariant; callers cannot widen it.
+    # The user-specified 3% rule is a hard invariant; callers cannot widen it.
     limit_pct = SR_DIRECTIONAL_MAX_DISTANCE_PCT
 
     eligible: list[dict[str, Any]] = []
