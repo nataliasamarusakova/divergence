@@ -1,36 +1,6 @@
 {
-  "updated_ts": 1797654987262,
+  "updated_ts": 1797655309559,
   "events": [
-    {
-      "event_id": "EVT_68010F1A302D0EBE",
-      "symbol": "RIVER",
-      "timeframe": "1h",
-      "direction": "LONG",
-      "event_type": "LIQUIDATION_CASCADE_FVG_LONG",
-      "timestamps": {
-        "pivot_1_ts": 1797649199999,
-        "pivot_2_ts": 1797649199999,
-        "detected_at_ts": 1797649199999
-      },
-      "event_fact": {
-        "detection_close_price": 1.4066,
-        "engine": "LIQUIDATION_CASCADE_FVG",
-        "requires_htf_context": true,
-        "requires_retest": true,
-        "trigger_level": 1.2171,
-        "fvg_top": 1.2413,
-        "fvg_bottom": 1.1929,
-        "fvg_mid": 1.2171,
-        "fvg_index": 399,
-        "impulse_atr": 2.532651451776608,
-        "impulse_pct": 13.079829568293277,
-        "volume_ratio": 5.794350803045824,
-        "liq_ratio_24h": 0.030099071207430345,
-        "research_only_24h_liquidation_context": true,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
     {
       "event_id": "EVT_65F9E45F4C5F97CE",
       "symbol": "BTW",
@@ -1836,6 +1806,89 @@
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_08AB9D2B6CC86547",
+      "symbol": "SKYAI",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1797652799999,
+        "pivot_2_ts": 1797652799999,
+        "detected_at_ts": 1797652799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.05718,
+        "donchian_high": 0.05532,
+        "donchian_low": 0.04872,
+        "breakout_atr": 1.2540879323590428,
+        "volume_ratio": 6.332480917902303,
+        "adx": 26.142728168945926,
+        "ema200": 0.04884128954279248,
+        "compressed_recent": false,
+        "bb_width": 0.15706381178100245,
+        "trigger_level": 0.05532,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_5DB53D415A4C9907",
+      "symbol": "SKYAI",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "EMA_PULLBACK_CONTINUATION",
+      "timestamps": {
+        "pivot_1_ts": 1797652799999,
+        "pivot_2_ts": 1797652799999,
+        "detected_at_ts": 1797652799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.05718,
+        "ema_fast": 0.05228037496105618,
+        "ema_slow": 0.05127789893399812,
+        "ema200": 0.04884128954279248,
+        "body_atr": 3.6543852652612965,
+        "volume_ratio": 6.332480917902303,
+        "trigger_level": 0.05228037496105618,
+        "requires_retest": true,
+        "engine": "EMA_PULLBACK",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_2DBD5133523F73EB",
+      "symbol": "SKYAI",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1797613199999,
+        "pivot_2_ts": 1797652799999,
+        "detected_at_ts": 1797652799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.05718,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.05299,
+        "zone_high": 0.05299,
+        "zone_low": 0.05141,
+        "bos_level": 0.05532,
+        "ob_ts": 1797649199999,
+        "displacement_atr": 3.6543852652612965,
+        "volume_ratio": 6.332480917902303,
+        "body_fraction": 0.8199697428139188,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
