@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797864692517,
+  "updated_ts": 1797865018593,
   "events": [
     {
       "event_id": "EVT_4E165BC28231B33F",
@@ -1000,6 +1000,37 @@
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_E949D7F319E5EDAD",
+      "symbol": "ALLO",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "BREAKER_BLOCK_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1797785999999,
+        "pivot_2_ts": 1797861599999,
+        "detected_at_ts": 1797861599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.18023,
+        "engine": "BREAKER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.18188,
+        "zone_high": 0.18651,
+        "zone_low": 0.18188,
+        "breaker_from": "BULLISH_OB",
+        "liquidity_sweep_ts": 1797836399999,
+        "liquidity_sweep_level": 0.19116,
+        "mss_ts": 1797857999999,
+        "mss_pivot_ts": 1797807599999,
+        "mss_level": 0.18362,
+        "broken_ts": 1797857999999,
+        "bos_ts": 1797789599999,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
