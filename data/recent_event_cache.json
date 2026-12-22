@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797960394709,
+  "updated_ts": 1797961097815,
   "events": [
     {
       "event_id": "EVT_B9B7148C57C5D273",
@@ -225,36 +225,6 @@
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
-        "market_data_source": "binance",
-        "execution_exchange": "BingX"
-      }
-    },
-    {
-      "event_id": "EVT_EE91089163A3504F",
-      "symbol": "龙虾",
-      "timeframe": "4h",
-      "direction": "LONG",
-      "event_type": "LIQUIDATION_CASCADE_FVG_LONG",
-      "timestamps": {
-        "pivot_1_ts": 1797911999999,
-        "pivot_2_ts": 1797955199999,
-        "detected_at_ts": 1797955199999
-      },
-      "event_fact": {
-        "detection_close_price": 0.01277,
-        "engine": "LIQUIDATION_CASCADE_FVG",
-        "requires_htf_context": true,
-        "requires_retest": true,
-        "trigger_level": 0.00864,
-        "fvg_top": 0.00881,
-        "fvg_bottom": 0.00847,
-        "fvg_mid": 0.00864,
-        "fvg_index": 396,
-        "impulse_atr": 2.4408300881164706,
-        "impulse_pct": 17.155963302752294,
-        "volume_ratio": 13.70316988374441,
-        "liq_ratio_24h": 0.021137254901960785,
-        "research_only_24h_liquidation_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
@@ -1226,6 +1196,32 @@
         "oi_surge": false,
         "funding_extreme": false,
         "ls_crowded": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_87146B3E98BDB6A9",
+      "symbol": "QNT",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "EMA_PULLBACK_CONTINUATION",
+      "timestamps": {
+        "pivot_1_ts": 1797958799999,
+        "pivot_2_ts": 1797958799999,
+        "detected_at_ts": 1797958799999
+      },
+      "event_fact": {
+        "detection_close_price": 114.78,
+        "ema_fast": 116.30646524801433,
+        "ema_slow": 117.98795731902648,
+        "ema200": 118.23305052324726,
+        "body_atr": 0.7721952074752668,
+        "volume_ratio": 1.1461506792918896,
+        "trigger_level": 116.30646524801433,
+        "requires_retest": true,
+        "engine": "EMA_PULLBACK",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
