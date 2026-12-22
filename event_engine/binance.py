@@ -148,13 +148,16 @@ class BinanceMarketClient:
         data = self._request_json(EXCHANGE_INFO_PATH)
         if not isinstance(data, dict):
             raise BinanceHTTPError("[BINANCE] exchangeInfo response is not an object")
+        raw_symbols = data.get("symbols")
+        if not isinstance(raw_symbols, list) or not raw_symbols:
+            raise BinanceHTTPError("[BINANCE] exchangeInfo response has missing, non-list, or empty symbols catalog")
         symbols: dict[str, dict[str, Any]] = {}
-        for raw in data.get("symbols", []) or []:
+        for index, raw in enumerate(raw_symbols):
             if not isinstance(raw, dict):
-                continue
+                raise BinanceHTTPError(f"[BINANCE] exchangeInfo symbol row {index} is not an object")
             symbol = str(raw.get("symbol", "")).upper().strip()
             if not symbol:
-                continue
+                raise BinanceHTTPError(f"[BINANCE] exchangeInfo symbol row {index} has no symbol")
             if str(raw.get("quoteAsset", "")).upper() != "USDT":
                 continue
             if str(raw.get("contractType", "")).upper() != "PERPETUAL":
@@ -274,7 +277,10 @@ class BinanceMarketClient:
             # next bucket's opening timestamp.
             if open_time <= 0 or close_time <= 0 or close_time < open_time or close_time > now_ms:
                 continue
-            if duration_ms is not None and close_time >= open_time + duration_ms:
+            if duration_ms is not None and close_time != open_time + duration_ms - 1:
+                # Binance closeTime is inclusive. Reject both truncated and
+                # overlong intervals; a shortened row must never mark the
+                # interval bucket as scanned before the complete candle arrives.
                 continue
             if min(open_price, high, low, close) <= 0 or volume < 0 or quote_volume < 0:
                 continue

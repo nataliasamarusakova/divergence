@@ -12,7 +12,12 @@ from typing import Any
 import pandas as pd
 
 
-def _clean_closed_frame(df: pd.DataFrame | None, decision_ts_ms: int | float | None) -> pd.DataFrame:
+def _clean_closed_frame(
+    df: pd.DataFrame | None,
+    decision_ts_ms: int | float | None,
+    *,
+    interval_ms: int | None = None,
+) -> pd.DataFrame:
     if not isinstance(df, pd.DataFrame) or "close" not in df.columns:
         return pd.DataFrame()
     work = df.copy()
@@ -29,7 +34,15 @@ def _clean_closed_frame(df: pd.DataFrame | None, decision_ts_ms: int | float | N
             decision_ts = 0
         if decision_ts > 0:
             work = work[work["close_time"] <= decision_ts]
-    return work.reset_index(drop=True)
+    work = work.reset_index(drop=True)
+    if interval_ms is not None and len(work) > 1:
+        # Indicators and positional returns are bar-count based. Only the
+        # newest uninterrupted sequence may be treated as consecutive bars.
+        close_times = work["close_time"].to_numpy(dtype="int64")
+        gaps = [idx for idx in range(1, len(close_times)) if close_times[idx] - close_times[idx - 1] != int(interval_ms)]
+        if gaps:
+            work = work.iloc[gaps[-1]:].reset_index(drop=True)
+    return work
 
 
 def _safe_pct_change(current: float, previous: float) -> float | None:
@@ -72,7 +85,7 @@ def _snapshot_frame(df: pd.DataFrame, *, ema_periods: tuple[int, ...], slope_loo
 
 
 def _classify_btc(df: pd.DataFrame, decision_ts_ms: int | float | None) -> dict[str, Any]:
-    work = _clean_closed_frame(df, decision_ts_ms)
+    work = _clean_closed_frame(df, decision_ts_ms, interval_ms=3_600_000)
     out: dict[str, Any] = {
         "state": "UNKNOWN",
         "bars": int(len(work)),
@@ -182,8 +195,8 @@ def evaluate_trend_filter(
         base["trend_reject_reason"] = "TREND_DECISION_TS_INVALID"
         return base
 
-    h1 = _clean_closed_frame(df_1h, decision_ts)
-    h4 = _clean_closed_frame(df_4h, decision_ts)
+    h1 = _clean_closed_frame(df_1h, decision_ts, interval_ms=3_600_000)
+    h4 = _clean_closed_frame(df_4h, decision_ts, interval_ms=14_400_000)
     base["trend_1h_bars"] = int(len(h1))
     base["trend_4h_bars"] = int(len(h4))
 

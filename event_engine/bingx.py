@@ -760,14 +760,18 @@ def refresh_contracts() -> dict[str, Any]:
     if not all(isinstance(row, dict) for row in contract_rows):
         raise RuntimeError("[BINGX] Contracts response contains a non-object contract row")
 
+    if not contract_rows:
+        raise RuntimeError("[BINGX] Contracts response contains an empty catalog; retaining last known-good cache")
+
     data = {}
     by_name = {}
 
-    for c in contract_rows:
+    for index, c in enumerate(contract_rows):
         sym = str(c.get("symbol", "")).strip().upper()
+        if not sym:
+            raise RuntimeError(f"[BINGX] Contracts response row {index} has no symbol; retaining last known-good cache")
         name = str(c.get("displayName", "")).strip().upper()
-        if sym:
-            data[sym] = c
+        data[sym] = c
         if name:
             by_name[name] = c
 
@@ -1061,6 +1065,12 @@ def fetch_klines(
         else:
             continue
 
+        if open_time <= 0 or close_time < open_time:
+            continue
+        if duration_ms is not None and close_time != open_time + duration_ms - 1:
+            # Reject malformed/shortened candles instead of passing them into
+            # closed-bar scanners as complete intervals.
+            continue
         if close_time > now_ms:
             continue
         # Comparisons with NaN are false and therefore cannot validate OHLCV
@@ -4598,17 +4608,63 @@ def ensure_directional_protection(
                 tp_results.append({"leg": leg, "status": "error", "error": f"code={resp.get('code')} msg={resp.get('msg')}", "protection_state_unknown": bool(resp.get("protection_state_unknown")), "qty": tp_qty, "pnl_pct": pnl_pct})
             else:
                 order = (resp.get("data") or {}).get("order") or resp.get("data") or {}
-                tp_results.append({
-                    "leg": leg,
-                    "status": "created",
-                    "order_type": "MARKET",
-                    "immediate_market": True,
-                    "order_id": str(order.get("orderId", "")),
-                    "client_order_id": order.get("clientOrderId") or None,
-                    "price": current_price,
-                    "qty": tp_qty,
-                    "pnl_pct": pnl_pct,
-                })
+                market_order_id = str(order.get("orderId", "") or "").strip()
+                if not market_order_id:
+                    tp_results.append({
+                        "leg": leg, "status": "error",
+                        "error": "market_tp_ack_missing_order_id",
+                        "protection_state_unknown": True, "qty": tp_qty, "pnl_pct": pnl_pct,
+                    })
+                    continue
+                try:
+                    market_state = get_order(symbol, market_order_id)
+                except Exception as exc:
+                    market_state = {"status": "error", "error": f"market_tp_order_lookup_exception:{type(exc).__name__}:{exc}"}
+                market_status = str(market_state.get("order_status") or "").upper() if isinstance(market_state, dict) else ""
+                try:
+                    market_filled_qty = float(market_state.get("executed_qty")) if isinstance(market_state, dict) and market_state.get("executed_qty") is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    market_filled_qty = None
+                qty_tolerance = max(1e-10, float(tp_qty) * 1e-6)
+                fully_filled = (
+                    isinstance(market_state, dict)
+                    and market_state.get("status") == "ok"
+                    and market_status == "FILLED"
+                    and market_filled_qty is not None
+                    and math.isfinite(market_filled_qty)
+                    and market_filled_qty + qty_tolerance >= float(tp_qty)
+                )
+                if fully_filled:
+                    tp_results.append({
+                        "leg": leg,
+                        "status": "executed",
+                        "order_type": "MARKET",
+                        "immediate_market": True,
+                        "order_id": market_order_id,
+                        "client_order_id": order.get("clientOrderId") or None,
+                        "price": float(market_state.get("avg_price") or current_price),
+                        "qty": market_filled_qty,
+                        "pnl_pct": pnl_pct,
+                        "order_status": market_status,
+                        "order_lookup": market_state,
+                    })
+                else:
+                    tp_results.append({
+                        "leg": leg,
+                        "status": "error",
+                        "order_type": "MARKET",
+                        "immediate_market": True,
+                        "order_id": market_order_id,
+                        "client_order_id": order.get("clientOrderId") or None,
+                        "price": current_price,
+                        "qty": tp_qty,
+                        "pnl_pct": pnl_pct,
+                        "order_status": market_status or "UNKNOWN",
+                        "executed_qty": market_filled_qty,
+                        "order_lookup": market_state,
+                        "protection_state_unknown": True,
+                        "error": "market_tp_not_fully_filled_or_not_verifiable",
+                    })
             continue
 
         client_order_id = build_tp_client_order_id(leg, trade_id)
@@ -4638,6 +4694,51 @@ def ensure_directional_protection(
             "pnl_pct": pnl_pct,
         })
 
+    # An immediate MARKET TP changes the live position size. Do not rely on
+    # undocumented exchange-side resizing of the already-installed stop: verify
+    # the exact residual position and its single SL before accepting the ladder.
+    executed_market_tps = [
+        item for item in tp_results
+        if item.get("status") == "executed" and item.get("immediate_market") is True
+    ]
+    if executed_market_tps:
+        executed_market_qty = sum(_safe_float(item.get("qty"), 0.0) for item in executed_market_tps)
+        expected_residual_qty = max(0.0, position_qty - executed_market_qty)
+        try:
+            live_position = get_position_directional(symbol, direction, close_connection=True)
+        except Exception as exc:
+            live_position = {"status": "error", "error": f"post_market_tp_position_lookup:{type(exc).__name__}:{exc}"}
+        live_status = str(live_position.get("status", "")).lower() if isinstance(live_position, dict) else "error"
+        live_qty = abs(_safe_float(live_position.get("positionAmt"), 0.0)) if isinstance(live_position, dict) else 0.0
+        qty_tolerance = max(1e-8, position_qty * 0.001)
+        if (live_status != "found" or expected_residual_qty <= 0
+                or not math.isfinite(live_qty)
+                or abs(live_qty - expected_residual_qty) > qty_tolerance):
+            verified_sl_valid = False
+            protection_audit = {
+                **(protection_audit if isinstance(protection_audit, dict) else {}),
+                "audit_reason": "POST_MARKET_TP_POSITION_QTY_UNVERIFIED",
+                "expected_residual_qty": expected_residual_qty,
+                "observed_residual_qty": live_qty,
+                "position_snapshot": live_position,
+            }
+        else:
+            try:
+                residual_protection = get_open_protection_directional(symbol, direction)
+            except Exception as exc:
+                residual_protection = {"status": "error", "error": f"post_market_tp_sl_lookup:{type(exc).__name__}:{exc}"}
+            residual_sl_valid, residual_sl_audit = _audit_exact_single_sl(
+                residual_protection, direction=direction, avg_price=avg_price,
+                expected_price=desired_sl_price, expected_qty=expected_residual_qty,
+            )
+            verified_sl_valid = bool(residual_sl_valid)
+            protection_audit = {
+                **(residual_sl_audit if isinstance(residual_sl_audit, dict) else {}),
+                "post_market_tp_position_qty": live_qty,
+                "post_market_tp_expected_qty": expected_residual_qty,
+                "post_market_tp_position_snapshot": live_position,
+            }
+
     # Reconcile the complete desired TP set, not only its members. When a
     # position changes profile (e.g. two TPs -> single TP), any live conditional
     # order that was not consumed by the current desired set is stale and must
@@ -4658,7 +4759,7 @@ def ensure_directional_protection(
         if not ok:
             stale_tp_cleanup_failed = True
 
-    successful_tps = [t for t in tp_results if t.get("status") in {"created", "already_exists"}]
+    successful_tps = [t for t in tp_results if t.get("status") in {"created", "already_exists", "executed"}]
     if not verified_sl_valid or stale_tp_cleanup_failed:
         final_status = "PROTECTION_FAILED"
     elif len(successful_tps) == len(tp_levels_norm):

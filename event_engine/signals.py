@@ -196,7 +196,14 @@ def add_macd(df: pd.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9) 
 
 
 def add_vwap(df: pd.DataFrame) -> pd.DataFrame:
-    """Append cumulative VWAP using HLC3 and base volume."""
+    """Append UTC-session anchored VWAP using HLC3 and base volume.
+
+    A cumulative VWAP over the entire downloaded OHLCV window is not a stable
+    market reference: changing the API lookback changes the anchor and can move
+    the value by many percent. When close_time is available, reset the cumulative
+    sums at each UTC day boundary. For small standalone frames without timestamps,
+    use a 24-bar rolling VWAP rather than an unbounded cumulative series.
+    """
     work = df.copy()
     if not {"high", "low", "close", "volume"}.issubset(work.columns):
         work["vwap"] = float("nan")
@@ -204,12 +211,26 @@ def add_vwap(df: pd.DataFrame) -> pd.DataFrame:
     high = pd.to_numeric(work["high"], errors="coerce")
     low = pd.to_numeric(work["low"], errors="coerce")
     close = pd.to_numeric(work["close"], errors="coerce")
-    volume = pd.to_numeric(work["volume"], errors="coerce")
+    volume = pd.to_numeric(work["volume"], errors="coerce").clip(lower=0)
 
     typical_price = (high + low + close) / 3.0
-    volume_cum = volume.clip(lower=0).cumsum()
-    value_cum = (typical_price * volume.clip(lower=0)).cumsum()
-    work["vwap"] = value_cum / volume_cum.replace(0.0, np.nan)
+    price_volume = typical_price * volume
+    if "close_time" in work.columns:
+        close_time = pd.to_numeric(work["close_time"], errors="coerce")
+        # Keep invalid timestamps isolated; they must not be assigned to an
+        # arbitrary session or leak into valid UTC-day cumulative sums.
+        session = pd.to_datetime(close_time, unit="ms", utc=True, errors="coerce").dt.floor("D")
+        valid_session = session.notna()
+        vwap = pd.Series(np.nan, index=work.index, dtype=float)
+        if valid_session.any():
+            grouped_volume = volume.loc[valid_session].groupby(session.loc[valid_session], sort=False).cumsum()
+            grouped_value = price_volume.loc[valid_session].groupby(session.loc[valid_session], sort=False).cumsum()
+            vwap.loc[valid_session] = grouped_value / grouped_volume.replace(0.0, np.nan)
+        work["vwap"] = vwap
+    else:
+        volume_sum = volume.rolling(24, min_periods=1).sum()
+        value_sum = price_volume.rolling(24, min_periods=1).sum()
+        work["vwap"] = value_sum / volume_sum.replace(0.0, np.nan)
     return work
 
 
@@ -1470,6 +1491,19 @@ def detect_crt(df: pd.DataFrame, symbol: str, timeframe: str = '1h',
         },pivot_1_ts=int(c1['close_time']))]
     return []
 
+def _has_contiguous_close_times(df: pd.DataFrame, interval_ms: int, start: int, end: int) -> bool:
+    """Return true only when every adjacent close in the selected range is one full interval apart."""
+    if not isinstance(df, pd.DataFrame) or "close_time" not in df.columns:
+        return False
+    if start < 0 or end >= len(df) or end < start:
+        return False
+    values = pd.to_numeric(df["close_time"].iloc[start:end + 1], errors="coerce")
+    if values.isna().any():
+        return False
+    timestamps = values.to_numpy(dtype="int64")
+    return len(timestamps) <= 1 or bool(np.all(np.diff(timestamps) == int(interval_ms)))
+
+
 def diagnose_15m_retest_trigger(df15: pd.DataFrame, direction: str, reference_level: float,
                                 event_detected_at_ts: int, max_delay_min: float = 30.0,
                                 volume_mult: float = 1.10, tolerance_pct: float = 0.25,
@@ -1519,6 +1553,22 @@ def diagnose_15m_retest_trigger(df15: pd.DataFrame, direction: str, reference_le
         ts = int(d["close_time"].iloc[i])
         delay = (ts - event_ts) / 60000.0
         prev = d.iloc[i-1]; cur = d.iloc[i]
+        post_event_indices = [j for j in range(len(d)) if int(d["close_time"].iloc[j]) > event_ts and j <= i]
+        if not post_event_indices:
+            continue
+        first_post = post_event_indices[0]
+        if int(d["close_time"].iloc[first_post]) != event_ts + 900_000:
+            out["reason"] = "data_gap"
+            out["data_pass"] = False
+            return out
+        if not _has_contiguous_close_times(d, 900_000, first_post, i):
+            out["reason"] = "data_gap"
+            out["data_pass"] = False
+            return out
+        if i >= 20 and not _has_contiguous_close_times(d, 900_000, i - 20, i):
+            out["reason"] = "data_gap"
+            out["data_pass"] = False
+            return out
         vol_mean = d["volume"].iloc[max(0, i-20):i].mean()
         vol_ratio = float(cur["volume"] / vol_mean) if pd.notna(vol_mean) and vol_mean > 0 else 0.0
         # Once price has crossed the distal edge after the source event, a later
@@ -2626,6 +2676,25 @@ def diagnose_15m_trigger(
         result["reason"] = "no_trigger_window"
         return result
 
+    # The event timestamp is the close of the source bar. Every subsequent
+    # 15m bar through a candidate must be present; otherwise the prior-row
+    # breakout comparison and rolling volume baseline are not trustworthy.
+    first_post = next((i for i in range(len(work)) if int(work["close_time"].iloc[i]) > event_ts), None)
+    if first_post is None or int(work["close_time"].iloc[first_post]) != event_ts + 900_000:
+        result["reason"] = "data_gap"
+        result["data_pass"] = False
+        return result
+    last_candidate = max(candidate_indices)
+    if not _has_contiguous_close_times(work, 900_000, first_post, last_candidate):
+        result["reason"] = "data_gap"
+        result["data_pass"] = False
+        return result
+    first_volume = max(0, min(candidate_indices) - 20)
+    if min(candidate_indices) >= 20 and not _has_contiguous_close_times(work, 900_000, first_volume, max(candidate_indices)):
+        result["reason"] = "data_gap"
+        result["data_pass"] = False
+        return result
+
     saw_breakout = False
     saw_breakout_without_volume = False
     last_diagnostic = None
@@ -2739,10 +2808,16 @@ def check_btc_regime(
     direction: str,
 ) -> tuple[bool, str]:
     """Fail closed for new directional entries when BTC context is unavailable."""
-    if not isinstance(btc_1h_df, pd.DataFrame) or len(btc_1h_df) < 5 or "close" not in btc_1h_df.columns:
+    if (not isinstance(btc_1h_df, pd.DataFrame) or len(btc_1h_df) < 5
+            or "close" not in btc_1h_df.columns or "close_time" not in btc_1h_df.columns):
         return False, "BTC_CONTEXT_UNAVAILABLE"
 
-    close = pd.to_numeric(btc_1h_df["close"], errors="coerce")
+    ordered = btc_1h_df.copy()
+    ordered["close_time"] = pd.to_numeric(ordered["close_time"], errors="coerce")
+    ordered = ordered.dropna(subset=["close_time"]).sort_values("close_time").drop_duplicates("close_time", keep="last").reset_index(drop=True)
+    if len(ordered) < 5 or not _has_contiguous_close_times(ordered, 3_600_000, len(ordered) - 5, len(ordered) - 1):
+        return False, "BTC_CONTEXT_UNAVAILABLE"
+    close = pd.to_numeric(ordered["close"], errors="coerce")
     if close.isna().any():
         return False, "BTC_CONTEXT_UNAVAILABLE"
 
