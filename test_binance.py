@@ -193,3 +193,40 @@ def test_binance_fetch_price_rejects_non_finite_and_non_positive_values(monkeypa
 
     with pytest.raises(bx.BinanceHTTPError, match="invalid ticker price"):
         client.fetch_price("BTCUSDT")
+
+
+def test_binance_exchange_info_malformed_catalog_preserves_last_good_symbols(monkeypatch):
+    client = bx.BinanceMarketClient()
+    good = {"symbol": "BTCUSDT", "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING"}
+    client._symbols = {"BTCUSDT": good}
+    client._exchange_loaded_at = 0.0
+    monkeypatch.setattr(client, "_request_json", lambda *_args, **_kwargs: {"symbols": None})
+
+    with pytest.raises(bx.BinanceHTTPError, match="missing, non-list, or empty"):
+        client.refresh_exchange_info(force=True)
+    assert client._symbols == {"BTCUSDT": good}
+
+
+def test_binance_exchange_info_malformed_symbol_row_preserves_last_good_symbols(monkeypatch):
+    client = bx.BinanceMarketClient()
+    good = {"symbol": "BTCUSDT", "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING"}
+    client._symbols = {"BTCUSDT": good}
+    client._exchange_loaded_at = 0.0
+    monkeypatch.setattr(client, "_request_json", lambda *_args, **_kwargs: {"symbols": [{}]})
+
+    with pytest.raises(bx.BinanceHTTPError, match="has no symbol"):
+        client.refresh_exchange_info(force=True)
+    assert client._symbols == {"BTCUSDT": good}
+
+
+def test_binance_rejects_shortened_closed_candle_interval(monkeypatch):
+    client = bx.BinanceMarketClient()
+    monkeypatch.setattr(client, "resolve_symbol", lambda _symbol: "BTCUSDT")
+    open_time = 1_700_000_000_000
+    now_ms = open_time + 3_600_000
+    monkeypatch.setattr(bx.time, "time", lambda: now_ms / 1000.0)
+    shortened = [open_time, "100", "101", "99", "100.5", "10", open_time + 30 * 60_000 - 1,
+                 "1000", "1", "5", "500"]
+    monkeypatch.setattr(client, "_request_json", lambda *_args, **_kwargs: [shortened])
+
+    assert client.fetch_klines("BTCUSDT", "1h", 1) == []

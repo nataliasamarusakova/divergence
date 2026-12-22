@@ -302,20 +302,23 @@ def test_squeeze_release_short():
 
 def test_btc_regime_filtering():
     # 1. Normal BTC
-    normal_df = pd.DataFrame({"close": [100, 100.1, 100.2, 100.1, 100.3]})
+    normal_df = pd.DataFrame({"close": [100, 100.1, 100.2, 100.1, 100.3],
+                              "close_time": [1_700_000_000_000 + i * 3_600_000 for i in range(5)]})
     ok, _ = check_btc_regime(normal_df, "LONG")
     assert ok is True
     ok, _ = check_btc_regime(normal_df, "SHORT")
     assert ok is True
 
     # 2. BTC dumping 1H -> Blocks LONG
-    dump_df = pd.DataFrame({"close": [100, 100, 100, 100, 98.0]})
+    dump_df = pd.DataFrame({"close": [100, 100, 100, 100, 98.0],
+                            "close_time": [1_700_000_000_000 + i * 3_600_000 for i in range(5)]})
     ok_long, reason = check_btc_regime(dump_df, "LONG")
     assert ok_long is False
     assert "DUMPING_1H" in reason
 
     # 3. BTC pumping 1H -> Blocks SHORT
-    pump_df = pd.DataFrame({"close": [100, 100, 100, 100, 102.5]})
+    pump_df = pd.DataFrame({"close": [100, 100, 100, 100, 102.5],
+                            "close_time": [1_700_000_000_000 + i * 3_600_000 for i in range(5)]})
     ok_short, reason = check_btc_regime(pump_df, "SHORT")
     assert ok_short is False
     assert "PUMPING_1H" in reason
@@ -950,7 +953,15 @@ def test_cvd_divergence_requires_price_to_be_within_vwap_band(monkeypatch):
 
     # Move the detection bar close close to its cumulative VWAP so the CVD event can pass.
     typical = (df["high"] + df["low"] + df["close"]) / 3.0
-    vwap_52 = float((typical.iloc[:53] * df["volume"].iloc[:53]).sum() / df["volume"].iloc[:53].sum())
+    session = pd.to_datetime(df["close_time"], unit="ms", utc=True).dt.floor("D")
+    same_session = session.eq(session.iloc[52])
+    prior_session = same_session & (df.index < 52)
+    prior_volume = float(df.loc[prior_session, "volume"].sum())
+    prior_value = float((typical.loc[prior_session] * df.loc[prior_session, "volume"]).sum())
+    current_volume = float(df.loc[52, "volume"])
+    # Solve close == HLC3-volume-weighted session VWAP, accounting for the
+    # detection candle's own close in HLC3.
+    vwap_52 = (prior_value + current_volume * (float(df.loc[52, "high"]) + float(df.loc[52, "low"])) / 3.0) / (prior_volume + 2.0 * current_volume / 3.0)
     df.loc[52, "close"] = vwap_52
     df = sig.add_cvd(df)
     events = sig.detect_divergences(df, "TEST-USDT", "1h", min_bars=10, max_bars=30, min_delta_atr=0.1)
@@ -3302,11 +3313,11 @@ def test_retest_trigger_rejects_malformed_zone_bounds():
 def test_15m_retest_policy_uses_continuation_for_already_confirmed_source_engines():
     import run_once as ro
     continuation_engines = ["SFP", "BREAKER_BLOCK", "EMA_PULLBACK", "LIQUIDITY_SWEEP",
-                            "VOLATILITY_SQUEEZE", "BREAKOUT_MOMENTUM"]
+                            "VOLATILITY_SQUEEZE", "BREAKOUT_MOMENTUM", "MITIGATION_BLOCK"]
     for engine in continuation_engines:
         event = {"event_fact": {"engine": engine, "requires_retest": True}}
         assert ro._event_uses_15m_retest(event) is False, engine
-    for engine in ["ORDER_BLOCK", "DONCHIAN_RETEST", "MA_COMPRESSION", "MITIGATION_BLOCK", "CRT"]:
+    for engine in ["ORDER_BLOCK", "DONCHIAN_RETEST", "MA_COMPRESSION", "CRT"]:
         event = {"event_fact": {"engine": engine, "requires_retest": True}}
         assert ro._event_uses_15m_retest(event) is True, engine
     # If global 15m trigger enforcement is disabled, do not accidentally label
@@ -4985,3 +4996,148 @@ def test_breaker_rejects_zone_reclaimed_through_far_boundary(monkeypatch):
     monkeypatch.setattr(sig, "_pivots", lambda d, left=3, right=2: ([115], [105, 115]))
 
     assert sig.detect_breaker_block(df, "TEST", "1h") == []
+
+
+def test_btc_regime_fails_closed_when_last_hourly_bars_have_a_gap():
+    from event_engine.signals import check_btc_regime
+    base_ts = 1_700_000_000_000
+    frame = pd.DataFrame({
+        "close": [100.0, 100.1, 100.2, 100.3, 98.5],
+        "close_time": [base_ts, base_ts + 3_600_000, base_ts + 7_200_000,
+                       base_ts + 9_000_000, base_ts + 10_800_000],
+    })
+    assert check_btc_regime(frame, "LONG") == (False, "BTC_CONTEXT_UNAVAILABLE")
+
+
+def test_15m_trigger_fails_closed_when_event_to_candidate_has_missing_bar():
+    from event_engine.signals import diagnose_15m_trigger
+    frame = pd.DataFrame({
+        "close": [99.0] * 20 + [101.0],
+        "high": [100.0] * 21,
+        "low": [95.0] * 21,
+        "volume": [100.0] * 21,
+        "close_time": [1_700_000_000_000 + i * 900_000 for i in range(21)],
+    })
+    event_ts = int(frame.loc[18, "close_time"])
+    frame = frame.drop(index=19).reset_index(drop=True)
+    out = diagnose_15m_trigger(
+        frame, "LONG", event_detected_at_ts=event_ts,
+        max_trigger_delay_min=30, min_vol_mult=0.0, require_event_ts=True,
+    )
+    assert out["ok"] is False
+    assert out["reason"] == "data_gap"
+    assert out["data_pass"] is False
+
+
+def test_15m_retest_fails_closed_when_first_post_event_bar_is_missing():
+    from event_engine.signals import diagnose_15m_retest_trigger
+    rows = []
+    base_ts = 1_700_000_000_000
+    for i in range(30):
+        rows.append({"open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0,
+                     "volume": 1000.0, "close_time": base_ts + i * 900_000})
+    event_ts = rows[20]["close_time"]
+    del rows[21]
+    out = diagnose_15m_retest_trigger(
+        pd.DataFrame(rows), "LONG", 100.0, event_ts,
+        max_delay_min=60, volume_mult=0.0,
+    )
+    assert out["ok"] is False
+    assert out["reason"] == "data_gap"
+    assert out["data_pass"] is False
+
+
+def test_market_tp_ack_without_fill_is_not_counted_as_protected_tp_leg(monkeypatch):
+    from event_engine import bingx as bx
+
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda _s: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "1.000"}
+    monkeypatch.setattr(bx, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [sl], "tp_orders": [],
+    })
+    monkeypatch.setattr(bx, "_audit_exact_single_sl", lambda *_a, **_k: (True, {"audit_reason": "ok"}))
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 105.0)
+    posted = []
+
+    def fake_post(_symbol, _direction, params, client_order_id, **_kwargs):
+        posted.append(dict(params))
+        order_id = "MKT-TP1" if params["type"] == "MARKET" else "COND-TP2"
+        return {"code": 0, "data": {"order": {"orderId": order_id, "clientOrderId": client_order_id}}}
+
+    monkeypatch.setattr(bx, "_post_protection_order_verified", fake_post)
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_id": "MKT-TP1", "order_status": "NEW",
+        "executed_qty": 0.0, "avg_price": 0.0,
+    })
+
+    result = bx.ensure_directional_protection(
+        "TEST", "LONG", 100.0, 1.0, 7.0,
+        [
+            {"leg": "tp1", "pnl_pct": 3.85, "close_fraction": 0.30},
+            {"leg": "tp2", "pnl_pct": 9.45, "close_fraction": 0.70},
+        ],
+        trade_id="TRD_MARKET_TP_ACK", require_two_tp=True,
+    )
+
+    assert result["status"] == "SL_ONLY"
+    assert result["tp_orders"][0]["status"] == "error"
+    assert result["tp_orders"][0]["order_status"] == "NEW"
+    assert result["tp_orders"][0]["executed_qty"] == 0.0
+    assert result["tp_orders"][1]["status"] == "created"
+    assert [row["type"] for row in posted] == ["MARKET", "TAKE_PROFIT_MARKET"]
+
+
+def test_filled_market_tp_requires_residual_position_and_sl_quantity_verification(monkeypatch):
+    from event_engine import bingx as bx
+
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda _s: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    original_sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "1.000"}
+    residual_sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "0.700"}
+    protection_calls = []
+
+    def protection_snapshot(*_a, **_k):
+        protection_calls.append(1)
+        sl = residual_sl if len(protection_calls) >= 3 else original_sl
+        return {"status": "ok", "sl_orders": [sl], "tp_orders": []}
+
+    monkeypatch.setattr(bx, "get_open_protection_directional", protection_snapshot)
+    audit_qty = []
+    monkeypatch.setattr(bx, "_audit_exact_single_sl", lambda _state, **kwargs: (
+        audit_qty.append(kwargs["expected_qty"]) or True,
+        {"audit_reason": "ok", "expected_qty": kwargs["expected_qty"]},
+    ))
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 105.0)
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": "0.700", "avgPrice": "100.0",
+    })
+
+    def fake_post(_symbol, _direction, params, client_order_id, **_kwargs):
+        order_id = "MKT-TP1" if params["type"] == "MARKET" else "COND-TP2"
+        return {"code": 0, "data": {"order": {"orderId": order_id, "clientOrderId": client_order_id}}}
+
+    monkeypatch.setattr(bx, "_post_protection_order_verified", fake_post)
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_id": "MKT-TP1", "order_status": "FILLED",
+        "executed_qty": 0.3, "avg_price": 103.9,
+    })
+
+    result = bx.ensure_directional_protection(
+        "TEST", "LONG", 100.0, 1.0, 7.0,
+        [
+            {"leg": "tp1", "pnl_pct": 3.85, "close_fraction": 0.30},
+            {"leg": "tp2", "pnl_pct": 9.45, "close_fraction": 0.70},
+        ],
+        trade_id="TRD_MARKET_TP_FILLED", require_two_tp=True,
+    )
+
+    assert result["status"] == "PROTECTED"
+    assert result["tp_orders"][0]["status"] == "executed"
+    assert result["tp_orders"][1]["status"] == "created"
+    assert audit_qty == pytest.approx([1.0, 0.7])
+    assert result["protection_audit"]["post_market_tp_expected_qty"] == pytest.approx(0.7)

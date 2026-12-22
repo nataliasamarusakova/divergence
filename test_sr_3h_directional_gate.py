@@ -21,7 +21,7 @@ def _snapshot(*zones, cwidth=0.5, timeframe="3h"):
     }
 
 
-def test_demand_zone_allows_long_within_three_percent_without_touch():
+def test_demand_zone_allows_long_within_three_point_five_percent_without_touch():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
     out = evaluate_sr_directional_zone(
@@ -59,20 +59,20 @@ def test_supply_zone_allows_short_and_hard_blocks_long():
     assert long["reject_reason"] == "DIRECTION_CONTRADICTS_CURRENT_ZONE"
 
 
-def test_exact_three_percent_distance_is_allowed_but_more_than_three_is_rejected():
+def test_exact_three_point_five_percent_distance_is_allowed_but_more_is_rejected():
     from event_engine.sr_context import evaluate_sr_directional_zone
 
     boundary = evaluate_sr_directional_zone(
-        _snapshot((96.5, "L")), current_price=100.0, direction="LONG"
+        _snapshot((96.0, "L")), current_price=100.0, direction="LONG"
     )
     too_far = evaluate_sr_directional_zone(
-        _snapshot((96.49, "L")), current_price=100.0, direction="LONG"
+        _snapshot((95.99, "L")), current_price=100.0, direction="LONG"
     )
     assert boundary["reject"] is False
-    assert boundary["distance_pct"] == pytest.approx(3.0)
+    assert boundary["distance_pct"] == pytest.approx(3.5)
     assert too_far["reject"] is True
     assert too_far["reject_reason"] == "NO_DIRECTIONAL_ZONE_WITHIN_DISTANCE"
-    assert too_far["distance_pct"] > 3.0
+    assert too_far["distance_pct"] > 3.5
 
 
 def test_price_inside_demand_or_supply_zone_has_zero_distance():

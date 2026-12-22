@@ -222,3 +222,18 @@ def test_narrow_4h_guard_blocks_only_directional_mismatch_and_unknown():
     assert run_once._trend_4h_mismatch_block_reason("SHORT", {"trend_4h": "BULL"}) == "TREND_4H_DIRECTION_MISMATCH"
     assert run_once._trend_4h_mismatch_block_reason("LONG", {"trend_4h": "UNKNOWN"}) == "TREND_4H_UNKNOWN"
     assert run_once._trend_4h_mismatch_block_reason("LONG", None) == "TREND_4H_UNKNOWN"
+
+
+def test_trend_filter_uses_only_latest_contiguous_tail_after_internal_gap():
+    df1 = _frame(450, 1.0, H1)
+    df4 = _frame(450, 2.0, H4)
+    # Remove 40 consecutive bars from the middle. Although 410 rows remain,
+    # the newest uninterrupted tail has only 30 bars and cannot warm the filter.
+    df1 = df1.drop(index=range(380, 420)).reset_index(drop=True)
+    df4 = df4.drop(index=range(380, 420)).reset_index(drop=True)
+    out = _result(df1, df4, "LONG")
+
+    assert out["trend_1h_bars"] == 30
+    assert out["trend_4h_bars"] == 30
+    assert out["trend_decision"] == "REJECT"
+    assert out["trend_reject_reason"] == "TREND_4H_UNKNOWN"

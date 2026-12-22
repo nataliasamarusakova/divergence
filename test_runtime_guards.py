@@ -460,10 +460,10 @@ def test_retest_window_policy_matches_the_selected_15m_trigger_mode():
 
     continuation_engines = {
         "BREAKOUT_MOMENTUM", "EMA_PULLBACK", "BREAKER_BLOCK", "SFP",
-        "LIQUIDITY_SWEEP", "VOLATILITY_SQUEEZE",
+        "LIQUIDITY_SWEEP", "VOLATILITY_SQUEEZE", "MITIGATION_BLOCK",
     }
     retest_engines = {
-        "MA_COMPRESSION", "DONCHIAN_RETEST", "ORDER_BLOCK", "MITIGATION_BLOCK",
+        "MA_COMPRESSION", "DONCHIAN_RETEST", "ORDER_BLOCK",
         "LIQUIDATION_CASCADE_FVG", "CRT",
     }
     for engine in continuation_engines:
@@ -1187,7 +1187,10 @@ def test_btc_filter_fails_closed_on_non_finite_or_missing_context():
         for bad_index in (-1, -2, -5):
             values = list(base)
             values[bad_index] = bad_value
-            ok, reason = check_btc_regime(pd.DataFrame({"close": values}), "LONG")
+            ok, reason = check_btc_regime(pd.DataFrame({
+                "close": values,
+                "close_time": [1_700_000_000_000 + i * 3_600_000 for i in range(5)],
+            }), "LONG")
             assert ok is False
             assert reason == "BTC_CONTEXT_UNAVAILABLE"
 

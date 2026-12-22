@@ -478,3 +478,29 @@ def test_bingx_109500_order_lookup_cooldown_is_persisted_and_loaded(monkeypatch,
     bingx._load_109500_read_cooldowns()
     assert bingx._109500_READ_COOLDOWNS["order_lookup"]["count"] == 2
     assert bingx._109500_READ_COOLDOWNS["order_lookup"]["until_ms"] == 4102444800000
+
+
+def test_refresh_contracts_rejects_malformed_symbol_row_without_erasing_cache(monkeypatch):
+    cached_contract = {"symbol": "BTC-USDT", "status": "1", "apiStateOpen": "true"}
+    previous_cache = {
+        "ts": 123.0,
+        "data": {"BTC-USDT": cached_contract},
+        "by_display_name": {"BTCUSDT": cached_contract},
+    }
+    monkeypatch.setattr(bingx, "CACHE", dict(previous_cache))
+    monkeypatch.setattr(bingx, "_request", lambda *_a, **_k: {"code": 0, "data": [{}]})
+
+    with pytest.raises(RuntimeError, match="has no symbol"):
+        bingx.refresh_contracts()
+    assert bingx.CACHE == previous_cache
+
+
+def test_bingx_kline_rejects_close_time_before_open_time(monkeypatch):
+    import time
+
+    open_time = int(time.time() * 1000) - 3 * 3_600_000
+    monkeypatch.setattr(bingx, "to_bx_symbol", lambda _symbol: "TEST-USDT")
+    row = [open_time, "100", "101", "99", "100.5", "10", open_time - 1]
+    monkeypatch.setattr(bingx, "_request", lambda *_a, **_k: {"code": 0, "data": [row]})
+
+    assert bingx.fetch_klines("TEST", "1h", limit=1) == []

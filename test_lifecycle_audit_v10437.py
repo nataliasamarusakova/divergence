@@ -71,10 +71,22 @@ def test_tracker_books_terminal_canceled_partial_tp_once(monkeypatch, tmp_path):
     monkeypatch.setattr(tracker, "_recover_data_error_trade_closes", lambda: None)
     monkeypatch.setattr(tracker, "_recover_trade_cashflows", lambda **kwargs: None)
     monkeypatch.setattr(tracker, "_retry_pending_notifications", lambda: None)
+    monkeypatch.setattr(tracker, "get_contract", lambda *_a, **_k: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    monkeypatch.setattr(tracker, "get_fill_history", lambda *_a, **_k: {
+        "status": "ok", "fills": [], "has_more": False,
+    })
+    monkeypatch.setattr(tracker, "get_income_history", lambda *_a, **_k: {
+        "status": "ok", "complete": True, "records": [],
+    })
     monkeypatch.setattr(tracker, "_load_active_trades", lambda: copy.deepcopy(state))
     monkeypatch.setattr(tracker, "_save_active_trades", lambda rows: (saved.clear(), saved.update(copy.deepcopy(rows))))
     monkeypatch.setattr(tracker, "get_position_directional", lambda *a, **k: {
         "status": "found", "positionAmt": "0.75", "avgPrice": "100",
+    })
+    monkeypatch.setattr(tracker, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [], "tp_orders": [],
     })
     monkeypatch.setattr(tracker, "get_live_price", lambda *_a, **_k: 100.0)
     monkeypatch.setattr(tracker, "fetch_klines", lambda *_a, **_k: [])
@@ -314,10 +326,22 @@ def test_tracker_does_not_mark_zero_quantity_filled_tp_as_hit(monkeypatch, tmp_p
     monkeypatch.setattr(tracker, "_recover_data_error_trade_closes", lambda: None)
     monkeypatch.setattr(tracker, "_recover_trade_cashflows", lambda **kwargs: None)
     monkeypatch.setattr(tracker, "_retry_pending_notifications", lambda: None)
+    monkeypatch.setattr(tracker, "get_contract", lambda *_a, **_k: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    monkeypatch.setattr(tracker, "get_fill_history", lambda *_a, **_k: {
+        "status": "ok", "fills": [], "has_more": False,
+    })
+    monkeypatch.setattr(tracker, "get_income_history", lambda *_a, **_k: {
+        "status": "ok", "complete": True, "records": [],
+    })
     monkeypatch.setattr(tracker, "_load_active_trades", lambda: copy.deepcopy(state))
     monkeypatch.setattr(tracker, "_save_active_trades", lambda rows: (saved.clear(), saved.update(copy.deepcopy(rows))))
     monkeypatch.setattr(tracker, "get_position_directional", lambda *_a, **_k: {
         "status": "found", "positionAmt": "1.0", "avgPrice": "100",
+    })
+    monkeypatch.setattr(tracker, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [], "tp_orders": [],
     })
     monkeypatch.setattr(tracker, "get_live_price", lambda *_a, **_k: 100.0)
     monkeypatch.setattr(tracker, "fetch_klines", lambda *_a, **_k: [])
@@ -369,10 +393,22 @@ def test_tracker_keeps_position_identity_pending_when_position_disappears_withou
     monkeypatch.setattr(tracker, "_recover_data_error_trade_closes", lambda: None)
     monkeypatch.setattr(tracker, "_recover_trade_cashflows", lambda **_kwargs: None)
     monkeypatch.setattr(tracker, "_retry_pending_notifications", lambda: None)
+    monkeypatch.setattr(tracker, "get_contract", lambda *_a, **_k: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    monkeypatch.setattr(tracker, "get_fill_history", lambda *_a, **_k: {
+        "status": "ok", "fills": [], "has_more": False,
+    })
+    monkeypatch.setattr(tracker, "get_income_history", lambda *_a, **_k: {
+        "status": "ok", "complete": True, "records": [],
+    })
     monkeypatch.setattr(tracker, "_load_active_trades", lambda: copy.deepcopy(state))
     monkeypatch.setattr(tracker, "_save_active_trades", lambda rows: (saved.clear(), saved.update(copy.deepcopy(rows))))
     monkeypatch.setattr(tracker, "_append_trade_record", lambda row: journal.append(copy.deepcopy(row)))
     monkeypatch.setattr(tracker, "get_position_directional", lambda *_a, **_k: {"status": "not_found", "positionAmt": 0})
+    monkeypatch.setattr(tracker, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [], "tp_orders": [],
+    })
     monkeypatch.setattr(tracker, "get_live_price", lambda *_a, **_k: 99.0)
     monkeypatch.setattr(tracker, "fetch_klines", lambda *_a, **_k: [])
     monkeypatch.setattr(tracker, "_update_mfe_mae", lambda *_a, **_k: None)
@@ -452,10 +488,22 @@ def test_successful_position_read_clears_position_state_alert_fields(tmp_path, m
     monkeypatch.setattr(tracker, "_recover_data_error_trade_closes", lambda: None)
     monkeypatch.setattr(tracker, "_recover_trade_cashflows", lambda **_k: 0)
     monkeypatch.setattr(tracker, "_retry_pending_notifications", lambda: None)
+    monkeypatch.setattr(tracker, "get_contract", lambda *_a, **_k: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    monkeypatch.setattr(tracker, "get_fill_history", lambda *_a, **_k: {
+        "status": "ok", "fills": [], "has_more": False,
+    })
+    monkeypatch.setattr(tracker, "get_income_history", lambda *_a, **_k: {
+        "status": "ok", "complete": True, "records": [],
+    })
     monkeypatch.setattr(tracker, "_load_active_trades", lambda: {event_id: dict(trade)})
     monkeypatch.setattr(tracker, "_save_active_trades", lambda rows: saved.update(rows))
     monkeypatch.setattr(tracker, "get_position_directional", lambda *_a, **_k: {
         "status": "found", "positionAmt": 1.0, "avgPrice": 100.0,
+    })
+    monkeypatch.setattr(tracker, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [], "tp_orders": [],
     })
     monkeypatch.setattr(tracker, "get_live_price", lambda *_a, **_k: None)
     monkeypatch.setattr(tracker, "fetch_klines", lambda *_a, **_k: [])

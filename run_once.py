@@ -286,7 +286,7 @@ MAX_CANDIDATES = int(os.environ.get("MAX_CANDIDATES", "0"))
 MIN_VOL = float(os.environ.get("MIN_VOLUME_24H", "20000000"))
 
 # Minimum Open Interest for the eligible futures universe.
-MIN_OI = float(os.environ.get("MIN_OPEN_INTEREST", "8000000"))
+MIN_OI = float(os.environ.get("MIN_OPEN_INTEREST", "10000000"))
 
 EXECUTION_ENABLED = os.environ.get("EXECUTION_ENABLED", "false").lower() == "true"
 REQUIRE_CVD = os.environ.get("REQUIRE_CVD_CONFIRMATION", "false").lower() == "true"
@@ -593,11 +593,11 @@ def _completed_bucket(interval_ms: int, now_ms: int, grace_min: float) -> int:
 
 
 def _load_recent_successful_entries(path: Path, now_ms: int, cooldown_min: float) -> dict[str, int]:
-    """Return most recent successful TRADE_OPEN timestamp per symbol.
+    """Return the latest confirmed open or close timestamp per symbol.
 
     Only real opened states count; OPEN_FAILED / protection failures without a
-    confirmed position are deliberately ignored so a transient API failure does
-    not permanently suppress a symbol.
+    confirmed position are deliberately ignored. A confirmed close also starts
+    the configured re-entry cooldown, matching the runtime policy.
     """
     if cooldown_min <= 0 or not path.exists():
         return {}
@@ -2849,7 +2849,7 @@ def _entry_drift_pct(signal_price: float, trigger_price: float, direction: str) 
 # momentum release on the source timeframe. Requiring a second 15m touch of the
 # same reference level can delay/lose the intended continuation entry.
 _CONTINUATION_AFTER_SOURCE_CONFIRMATION_ENGINES = {
-    "SFP", "BREAKER_BLOCK", "EMA_PULLBACK", "LIQUIDITY_SWEEP",
+    "SFP", "BREAKER_BLOCK", "MITIGATION_BLOCK", "EMA_PULLBACK", "LIQUIDITY_SWEEP",
     "VOLATILITY_SQUEEZE", "BREAKOUT_MOMENTUM",
 }
 
@@ -3309,6 +3309,20 @@ def _resolve_opportunity_conflicts(
     return executable + shadow_divergences, rejected
 
 
+_RETRYABLE_SR_3H_REJECTION_REASONS = {
+    # These describe the current market snapshot, not permanent invalidity of
+    # the originating event. A later fresh cycle may have a new/closer zone.
+    "NO_VALID_DEMAND_OR_SUPPLY_ZONE",
+    "AMBIGUOUS_NEAREST_DEMAND_SUPPLY_ZONE",
+    "NO_DIRECTIONAL_ZONE_WITHIN_DISTANCE",
+    "DIRECTION_CONTRADICTS_CURRENT_ZONE",
+}
+
+
+def _sr_3h_rejection_is_retryable(reason: Any) -> bool:
+    return str(reason or "").strip().upper() in _RETRYABLE_SR_3H_REJECTION_REASONS
+
+
 def prefilter_opposite_directions_by_sr(
     opportunities: list[dict[str, Any]],
     *,
@@ -3361,6 +3375,18 @@ def prefilter_opposite_directions_by_sr(
     return filtered, decisions
 
 
+def _preflight_minimum_terminal_reason(error: Any) -> str | None:
+    """Classify exchange minimum failures using BingX's actual error wording."""
+    normalized = "".join(ch for ch in str(error or "").lower() if ch.isalnum())
+    if "minqty" in normalized or "trademinquantity" in normalized:
+        return "MIN_QTY_NOT_REACHABLE"
+    if any(token in normalized for token in (
+        "minnotional", "minusdt", "trademinusdt", "minsizeusd",
+    )):
+        return "MIN_NOTIONAL_NOT_REACHABLE"
+    return None
+
+
 def _score_gate_passed(score: float, direction: str) -> bool:
     """Return whether the setup meets the configured directional score threshold."""
     value = _safe_float(score, 0.0)
@@ -3389,7 +3415,7 @@ def calculate_setup_score(
     elif delta_atr >= 0.5:
         score += 10.0
 
-    if event_type.endswith(("_MACD", "_MACD_HIST", "_STOCH", "_OBV", "_OI", "_FR_OIW_Z", "_MFI", "_CMF")):
+    if event_type.endswith(("_RSI", "_MACD", "_MACD_HIST", "_STOCH", "_OBV", "_OI", "_FR_OIW_Z", "_MFI", "_CMF")):
         score += 15.0
 
     if "CVD" in event_type:
@@ -7746,18 +7772,20 @@ def main() -> None:
                 )
             else:
                 reason = str(gate_result.get("reject_reason") or "SR_DIRECTION_REJECTED")
+                retryable_sr_reject = _sr_3h_rejection_is_retryable(reason)
                 _record_candidate_decision(
                     candidate_id=candidate_id, event_id=event_id or None, symbol=symbol,
                     direction=direction, event_type=event_type, timeframe=timeframe,
                     stage="SR_DIRECTION_PREFILTER", decision="REJECTED", reason=reason,
-                    sr_gate=_journal_safe(gate_result), evaluation_ts=now_ms, terminal=True,
+                    sr_gate=_journal_safe(gate_result), evaluation_ts=now_ms,
+                    terminal=not retryable_sr_reject, retryable=retryable_sr_reject,
                 )
                 record_action({
                     "record_type": "SR_3H_DIRECTIONAL_PREFILTER", "event_id": event_id or None,
                     "symbol": symbol, "direction": direction, "decision": "BLOCKED",
                     "reason": reason, "sr_gate": _journal_safe(gate_result), "ts": now_ms,
                 })
-                if event_id:
+                if event_id and not retryable_sr_reject:
                     terminal_event_ids.add(event_id)
                     executed_event_ids.add(event_id)
                     record_trade({
@@ -8054,9 +8082,14 @@ def main() -> None:
                         symbol, direction, event_id,
                     )
                 elif status_now == "SR_3H_DIRECTIONAL_REJECTED":
-                    terminal_reason = "SR_3H_DIRECTIONAL_REJECTED"
+                    sr_reject_reason = str(execution_result.get("error") or "SR_3H_DIRECTIONAL_REJECTED")
+                    # The gate evaluates a changing market snapshot. These
+                    # reasons are cycle-local vetoes; retain the event for a
+                    # later fresh evaluation while its normal age limit holds.
+                    if not _sr_3h_rejection_is_retryable(sr_reject_reason):
+                        terminal_reason = "SR_3H_DIRECTIONAL_REJECTED"
                     stats["rejected_sr_3h_direction"] = stats.get("rejected_sr_3h_direction", 0) + 1
-                    log.info("[SR_3H] %s (%s) rejected by enabled 3H Demand/Supply direction gate: %s", symbol, direction, execution_result.get("error"))
+                    log.info("[SR_3H] %s (%s) rejected by enabled 3H Demand/Supply direction gate: %s (retryable=%s)", symbol, direction, sr_reject_reason, _sr_3h_rejection_is_retryable(sr_reject_reason))
                 elif status_now == "SR_SYMBOL_UNAVAILABLE":
                     terminal_reason = "SR_SYMBOL_UNAVAILABLE"
                     stats["rejected_sr_symbol"] = stats.get("rejected_sr_symbol", 0) + 1
@@ -8103,10 +8136,10 @@ def main() -> None:
                     terminal_reason = "MULTI_TP_NOT_REACHABLE"
                     stats["rejected_single_tp"] += 1
                     log.warning("[EXECUTION] %s (%s) cannot support two TP legs at configured leverage; terminalizing event %s.", symbol, direction, event_id)
-                elif "min_qty" in err_str:
+                elif _preflight_minimum_terminal_reason(err_str) == "MIN_QTY_NOT_REACHABLE":
                     terminal_reason = "MIN_QTY_NOT_REACHABLE"
                     log.warning("[EXECUTION] %s (%s) min_qty not met at configured leverage; terminalizing event %s to prevent slot burn.", symbol, direction, event_id)
-                elif "min_notional" in err_str or "min_usdt" in err_str or "min_size_usd" in err_str:
+                elif _preflight_minimum_terminal_reason(err_str) == "MIN_NOTIONAL_NOT_REACHABLE":
                     terminal_reason = "MIN_NOTIONAL_NOT_REACHABLE"
                     log.warning("[EXECUTION] %s (%s) exchange minimum notional not reachable at configured margin/leverage; terminalizing event %s.", symbol, direction, event_id)
     
