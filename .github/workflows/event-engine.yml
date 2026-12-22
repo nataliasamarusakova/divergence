@@ -93,6 +93,8 @@ jobs:
       MAX_CROSS_EXCHANGE_DRIFT_PCT: "1.00"
       REQUIRE_15M_TRIGGER: "true"
       MAX_TRIGGER_DELAY_MIN: "30"
+      # Keep the 8m freshness guard: the supplied stale triggers were 17.9–22.2m old;
+      # 10m would not recover them and a 23m+ allowance weakens stale-entry protection.
       MAX_TRIGGER_TO_ORDER_DELAY_MIN: "8"
       MAX_DIVERGENCE_FORMATION_AGE_MIN: "45"
       MAX_DIVERGENCE_POST_CONFIRM_AGE_MIN: "45"
@@ -160,7 +162,8 @@ jobs:
       SQUEEZE_RELEASE_LOOKBACK_BARS: "4"
       MAX_TRADES_PER_CYCLE: "0"
       MIN_VOLUME_24H: "20000000"
-      MIN_OPEN_INTEREST: "8000000"
+      # Coinalyze displayed Open Interest threshold, in the same units as its parsed field.
+      MIN_OPEN_INTEREST: "10000000"
       MAX_CANDIDATES: "0"
       KLINE_LIMIT_1H: "400"
       KLINE_LIMIT_15M: "250"
