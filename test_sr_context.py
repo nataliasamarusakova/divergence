@@ -68,9 +68,9 @@ def test_long_opposing_zone_before_tp1_is_rejected():
     assert out["reject_reason"] == "OPPOSING_ZONE_BEFORE_TP1"
 
 
-def test_long_zone_just_after_tp1_is_allowed_without_buffer_veto():
+def test_long_zone_just_after_tp1_without_be_buffer_is_rejected():
     import event_engine.sr_context as sr
-    # TP1 = 101.5. Zone [101.51, 102.51] does not reach TP1 and must be allowed.
+    # TP1 = 101.5. A zone immediately beyond it leaves no room for the BE move.
     out = sr.evaluate_sr_room(
         _snapshot((102.01, "H")),
         entry_price=100.0,
@@ -78,8 +78,9 @@ def test_long_zone_just_after_tp1_is_allowed_without_buffer_veto():
         risk_pct=2.0,
         target_rrs=(0.75, 1.50, 2.50),
     )
-    assert out["reject"] is False
-    assert out["room_status"] == "POST_TP1_OPPOSING_ZONE"
+    assert out["reject"] is True
+    assert out["room_status"] == "OPPOSING_ZONE_BEFORE_TP1"
+    assert out["room_margin_after_tp1_buffer_r"] < 0
 
 
 def test_long_opposing_zone_between_tp1_and_tp2_is_allowed():
@@ -170,6 +171,35 @@ def test_short_opposing_zone_after_tp1_is_allowed_without_tp3_mutation():
     assert out["effective_tp3_price"] == pytest.approx(95.0)
 
 
+def test_sui_short_demand_zone_beyond_tp1_leaves_room_for_breakeven():
+    import event_engine.sr_context as sr
+
+    snapshot = {
+        "source": "binance_usds_m_futures",
+        "timeframe": "3h",
+        "source_symbol": "SUIUSDT",
+        "active_zones": [{
+            "kind": "L",
+            "top": 0.5003915,
+            "bottom": 0.4953,
+            "center": 0.49784575,
+            "points": 1,
+        }],
+    }
+    out = sr.evaluate_sr_room(
+        snapshot,
+        entry_price=0.5457,
+        direction="SHORT",
+        risk_pct=7.0,
+        target_rrs=(0.55, 1.35),
+    )
+
+    assert out["reject"] is False
+    assert out["room_status"] == "POST_TP1_OPPOSING_ZONE"
+    assert out["tp_prices"][0] > snapshot["active_zones"][0]["top"]
+    assert out["room_margin_to_tp1_r"] > 0
+
+
 def test_opposing_zone_behind_entry_does_not_block():
     import event_engine.sr_context as sr
     out = sr.evaluate_sr_room(
@@ -234,6 +264,42 @@ def test_lazy_sr_fetch_is_cached_per_latest_closed_bar(monkeypatch):
     assert first["source"] == "binance_usds_m_futures"
     assert second["source"] == "binance_usds_m_futures"
     assert calls["n"] == 1
+
+
+def test_sr_cache_refreshes_after_a_new_3h_bar_closes(monkeypatch):
+    import event_engine.sr_context as sr
+
+    sr.clear_sr_cache()
+    calls = {"n": 0}
+    candles = [sr.Candle(i * sr.SR_INTERVAL_MS, 1, 2, 0.5, 1.5, 10) for i in range(300)]
+    source = {"candles": list(candles)}
+    now_ms = candles[-1].ts + sr.SR_INTERVAL_MS + 60_000
+    monkeypatch.setattr(sr.time, "time", lambda: now_ms / 1000.0)
+
+    def fake_fetch(_symbol, **_kwargs):
+        calls["n"] += 1
+        return source["candles"], {
+            "requested_symbol": "TESTUSDT", "source_symbol": "TESTUSDT", "underlying_asset": "TEST",
+            "source_alias_kind": "EXACT_FUTURES", "contract_type": "PERPETUAL", "quote_asset": "USDT",
+        }
+
+    monkeypatch.setattr(sr, "_fetch_closed_3h_futures", fake_fetch)
+    monkeypatch.setattr(sr, "compute_current_sr", lambda *args, **kwargs: {
+        "levels": [1.0], "sr_levels": [None, 1.0], "highestph": 2.0, "lowestpl": 0.5,
+        "cwidth": 0.1, "event_idx": 250, "event_timestamp": args[0][250].ts, "accepted": [],
+    })
+
+    first = sr.get_cached_sr_snapshot("TEST-USDT")
+    latest = candles[-1]
+    source["candles"].append(sr.Candle(
+        latest.ts + sr.SR_INTERVAL_MS, 1, 2, 0.5, 1.5, 10,
+    ))
+    now_ms += sr.SR_INTERVAL_MS
+    second = sr.get_cached_sr_snapshot("TEST-USDT")
+
+    assert first["latest_closed_timestamp"] == latest.ts
+    assert second["latest_closed_timestamp"] == latest.ts + sr.SR_INTERVAL_MS
+    assert calls["n"] == 2
 
 
 def test_long_wide_resistance_zone_uses_pivot_kind_for_overlap():

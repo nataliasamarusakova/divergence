@@ -384,12 +384,11 @@ SQUEEZE_TP_RR = NORMAL_TP_RR
 SQUEEZE_TP_FRACTIONS = NORMAL_TP_FRACTIONS
 SQUEEZE_PLANNED_WEIGHTED_RR = NORMAL_PLANNED_WEIGHTED_RR
 
-# Mandatory 3H Binance Futures Demand/Supply gate, restored as the default.
-# It protects the final entry and prefilters opposite-direction conflicts before scoring.
-# The independent legacy TP-room geometry below remains disabled separately.
+# Legacy 3H directional-zone veto. Production disables this in favor of the
+# TP1-room check below, which judges whether an opposing zone obstructs TP1.
 SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true").strip().lower() == "true"
 
-# Optional Ajay R5.41 opposing-zone/TP-room check, now sourced from the same 3H snapshot.
+# Opposing-zone/TP1-room check, sourced from the same 3H Futures snapshot.
 AJAY_SR_ROOM_ENABLED = os.environ.get("AJAY_SR_ROOM_ENABLED", "false").lower() == "true"
 AJAY_SR_ROOM_MODE = os.environ.get("AJAY_SR_ROOM_MODE", "shadow").strip().lower()
 if AJAY_SR_ROOM_MODE not in {"off", "shadow", "enforce"}:
@@ -3323,6 +3322,16 @@ def _sr_3h_rejection_is_retryable(reason: Any) -> bool:
     return str(reason or "").strip().upper() in _RETRYABLE_SR_3H_REJECTION_REASONS
 
 
+_RETRYABLE_SR_ROOM_REJECTION_REASONS = {
+    "ENTRY_IN_OPPOSING_ZONE",
+    "OPPOSING_ZONE_BEFORE_TP1",
+}
+
+
+def _sr_room_rejection_is_retryable(reason: Any) -> bool:
+    return str(reason or "").strip().upper() in _RETRYABLE_SR_ROOM_REJECTION_REASONS
+
+
 def prefilter_opposite_directions_by_sr(
     opportunities: list[dict[str, Any]],
     *,
@@ -5803,11 +5812,11 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             float(sr_direction_result.get("distance_pct", 0.0)), SR_DIRECTIONAL_MAX_DISTANCE_PCT,
         )
 
-    # Optional TP-room geometry check. It reuses the 3H snapshot if the
-    # directional gate is enabled; it never fetches a second timeframe.
+    # TP1-room check. It reuses the 3H snapshot when available; otherwise it
+    # fetches the same cached Futures snapshot without using another timeframe.
     if AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE != "off":
-        # Data retrieval may be optional only for this legacy TP-room check. The
-        # mandatory direction gate above has already failed closed when required.
+        # Required production mode fails closed on missing S/R data; shadow or
+        # explicitly optional mode can continue without room geometry.
         try:
             if sr_snapshot is None:
                 sr_snapshot = get_cached_sr_snapshot(symbol)
@@ -8103,10 +8112,20 @@ def main() -> None:
                         log.warning("[SR_ROOM] %s (%s) S/R data failure %d/%d; terminalizing event %s.", symbol, direction, current_fail_count, MAX_SR_DATA_REJECTIONS, event_id)
                     else:
                         log.info("[SR_ROOM] %s (%s) S/R data failure %d/%d; event remains retryable.", symbol, direction, current_fail_count, MAX_SR_DATA_REJECTIONS)
-                elif status_now in {"SR_ROOM_REJECTED", "SR_ROOM_POST_FILL_REJECTED"}:
+                elif status_now == "SR_ROOM_REJECTED":
+                    sr_room_reason = str(execution_result.get("error") or status_now)
+                    if not _sr_room_rejection_is_retryable(sr_room_reason):
+                        terminal_reason = status_now
+                    stats["rejected_sr_room"] = stats.get("rejected_sr_room", 0) + 1
+                    log.info(
+                        "[SR_ROOM] %s (%s) rejected by opposing-zone room: %s (retryable=%s)",
+                        symbol, direction, sr_room_reason,
+                        _sr_room_rejection_is_retryable(sr_room_reason),
+                    )
+                elif status_now == "SR_ROOM_POST_FILL_REJECTED":
                     terminal_reason = status_now
                     stats["rejected_sr_room"] = stats.get("rejected_sr_room", 0) + 1
-                    log.info("[SR_ROOM] %s (%s) rejected by opposing-zone room: %s", symbol, direction, execution_result.get("error"))
+                    log.info("[SR_ROOM] %s (%s) post-fill opposing-zone room failed: %s", symbol, direction, execution_result.get("error"))
                 elif _market_entry_outcome_unknown(execution_result):
                     # A MARKET entry whose exchange outcome is genuinely UNKNOWN
                     # must never be retried as a fresh signal on a later cycle: the

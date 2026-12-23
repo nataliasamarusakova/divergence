@@ -2535,6 +2535,24 @@ def test_bingx_entry_rejects_below_exchange_min_notional(monkeypatch):
     assert out["min_notional"] == 20.0
 
 
+def test_bingx_entry_rejects_negative_quantity_precision(monkeypatch):
+    from event_engine import bingx as bx
+
+    monkeypatch.setattr(bx, "REQUIRE_MULTI_TP", False)
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda _s: {
+        "quantityPrecision": -1, "tradeMinQuantity": 0.1,
+        "maxLongLeverage": 10,
+    })
+    monkeypatch.setattr(bx, "contract_exists", lambda _s: True)
+    monkeypatch.setattr(bx, "has_open_position", lambda *_a: False)
+
+    out = bx.open_market("TEST", "LONG", 100.0, "TRD_NEGATIVE_PRECISION")
+
+    assert out["status"] == "error"
+    assert out["error"] == "invalid negative quantity precision"
+
+
 def test_bingx_client_order_ids_are_alphanumeric():
     from event_engine.bingx import _new_open_client_order_id, build_tp_client_order_id, build_sl_client_order_id
     import re
@@ -5098,28 +5116,39 @@ def test_filled_market_tp_requires_residual_position_and_sl_quantity_verificatio
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
     })
     original_sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "1.000"}
-    residual_sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "0.700"}
-    protection_calls = []
+    protection_state = {"sl": original_sl}
 
     def protection_snapshot(*_a, **_k):
-        protection_calls.append(1)
-        sl = residual_sl if len(protection_calls) >= 3 else original_sl
-        return {"status": "ok", "sl_orders": [sl], "tp_orders": []}
+        orders = [protection_state["sl"]] if protection_state["sl"] else []
+        return {"status": "ok", "sl_orders": orders, "tp_orders": []}
+
+    def cancel_verified(_symbol, _direction, order):
+        assert order["orderId"] == "SL1"
+        protection_state["sl"] = None
+        return True, "cancelled_and_verified"
 
     monkeypatch.setattr(bx, "get_open_protection_directional", protection_snapshot)
-    audit_qty = []
-    monkeypatch.setattr(bx, "_audit_exact_single_sl", lambda _state, **kwargs: (
-        audit_qty.append(kwargs["expected_qty"]) or True,
-        {"audit_reason": "ok", "expected_qty": kwargs["expected_qty"]},
-    ))
+    monkeypatch.setattr(bx, "_cancel_protection_order_verified", cancel_verified)
     monkeypatch.setattr(bx, "_current_close_price", lambda _s: 105.0)
     monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: {
         "status": "found", "positionAmt": "0.700", "avgPrice": "100.0",
     })
+    posted = []
 
     def fake_post(_symbol, _direction, params, client_order_id, **_kwargs):
-        order_id = "MKT-TP1" if params["type"] == "MARKET" else "COND-TP2"
-        return {"code": 0, "data": {"order": {"orderId": order_id, "clientOrderId": client_order_id}}}
+        posted.append(dict(params))
+        order_id = {
+            "MARKET": "MKT-TP1",
+            "TAKE_PROFIT_MARKET": "COND-TP2",
+            "STOP_MARKET": "SL2",
+        }[params["type"]]
+        order = {"orderId": order_id, "clientOrderId": client_order_id, **params}
+        if params["type"] == "STOP_MARKET":
+            protection_state["sl"] = {
+                "orderId": order_id, "type": "STOP_MARKET",
+                "stopPrice": params["stopPrice"], "origQty": params["quantity"],
+            }
+        return {"code": 0, "data": {"order": order}}
 
     monkeypatch.setattr(bx, "_post_protection_order_verified", fake_post)
     monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
@@ -5139,5 +5168,10 @@ def test_filled_market_tp_requires_residual_position_and_sl_quantity_verificatio
     assert result["status"] == "PROTECTED"
     assert result["tp_orders"][0]["status"] == "executed"
     assert result["tp_orders"][1]["status"] == "created"
-    assert audit_qty == pytest.approx([1.0, 0.7])
+    assert result["sl_result"]["status"] == "resized"
+    assert result["sl_result"]["order_id"] == "SL2"
+    assert result["sl_result"]["qty"] == pytest.approx(0.7)
+    assert [row["type"] for row in posted] == [
+        "MARKET", "TAKE_PROFIT_MARKET", "STOP_MARKET",
+    ]
     assert result["protection_audit"]["post_market_tp_expected_qty"] == pytest.approx(0.7)

@@ -157,9 +157,9 @@ def test_release_uses_fixed_seven_percent_stop():
     assert 'TREND_FILTER_REQUIRE_PERSISTENCE: "false"' in workflow
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true")' in Path("run_once.py").read_text(encoding="utf-8")
     assert 'SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.5' in Path("event_engine/sr_context.py").read_text(encoding="utf-8")
-    assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "true"' in workflow
-    assert 'AJAY_SR_ROOM_ENABLED: "false"' in workflow
-    assert 'AJAY_SR_ROOM_MODE: "off"' in workflow
+    assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "false"' in workflow
+    assert 'AJAY_SR_ROOM_ENABLED: "true"' in workflow
+    assert 'AJAY_SR_ROOM_MODE: "enforce"' in workflow
     assert 'MAX_ENTRY_RISK_PCT: "7.00"' in workflow
     assert 'MIN_VOLUME_24H: "20000000"' in workflow
     assert 'MIN_OPEN_INTEREST: "10000000"' in workflow
@@ -175,13 +175,13 @@ def test_release_has_no_legacy_sr_tp3_cap_setting():
     assert "apply_sr_tp3_cap" not in workflow
 
 
-def test_release_restores_3h_demand_supply_gate_and_keeps_legacy_tp_room_off():
+def test_release_uses_tp1_room_gate_for_demand_supply_context():
     workflow = _workflow()
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true")' in Path("run_once.py").read_text(encoding="utf-8")
     assert 'SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.5' in Path("event_engine/sr_context.py").read_text(encoding="utf-8")
-    assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "true"' in workflow
-    assert 'AJAY_SR_ROOM_ENABLED: "false"' in workflow
-    assert 'AJAY_SR_ROOM_MODE: "off"' in workflow
+    assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "false"' in workflow
+    assert 'AJAY_SR_ROOM_ENABLED: "true"' in workflow
+    assert 'AJAY_SR_ROOM_MODE: "enforce"' in workflow
     assert 'AJAY_SR_REQUIRE_DATA: "true"' in workflow
     assert 'BINANCE_BASE_URL: https://fapi.binance.com' in workflow
     assert 'BINANCE_HTTP_PROXY: http://127.0.0.1:18080' in workflow
@@ -200,19 +200,28 @@ def test_pine_sr_manual_diagnostic_workflow_uses_futures_only():
     assert 'BTCUSDT.P' in wf
 
 
-def test_release_restores_production_3h_demand_supply_directional_gate():
+def test_release_enforces_tp1_room_and_break_even_policy():
     workflow = _workflow()
     runtime = Path('run_once.py').read_text(encoding='utf-8')
     sr_source = Path('event_engine/sr_context.py').read_text(encoding='utf-8')
-    assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "true"' in workflow
-    assert 'AJAY_SR_ROOM_ENABLED: "false"' in workflow
-    assert 'AJAY_SR_ROOM_MODE: "off"' in workflow
+    assert 'SR_3H_DIRECTIONAL_GATE_ENABLED: "false"' in workflow
+    assert 'AJAY_SR_ROOM_ENABLED: "true"' in workflow
+    assert 'AJAY_SR_ROOM_MODE: "enforce"' in workflow
+    assert 'BE_AFTER_LEG: "tp1"' in workflow
     assert 'SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true")' in runtime
     assert 'get_cached_sr_snapshot' in runtime
-    assert 'evaluate_sr_directional_zone' in runtime
+    assert 'evaluate_sr_room(' in runtime
     assert 'fetch_futures_klines' in sr_source
     assert 'interval="1h"' in sr_source or '"1h"' in sr_source
     assert '_aggregate_closed_3h_candles' in sr_source
+
+
+def test_pre_entry_sr_room_rejections_are_retryable_for_fresh_market_context():
+    import run_once
+
+    assert run_once._sr_room_rejection_is_retryable("OPPOSING_ZONE_BEFORE_TP1")
+    assert run_once._sr_room_rejection_is_retryable("ENTRY_IN_OPPOSING_ZONE")
+    assert not run_once._sr_room_rejection_is_retryable("UNRECOGNIZED_SR_FAILURE")
 
 
 def test_release_uses_binance_for_signal_market_data_and_bingx_for_execution():
