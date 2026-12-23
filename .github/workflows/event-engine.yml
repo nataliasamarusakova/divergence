@@ -53,15 +53,13 @@ jobs:
       TREND_FILTER_SLOPE_LOOKBACK_4H: "6"
       TREND_FILTER_HISTORY_BUFFER_BARS: "12"
       TREND_FILTER_REQUIRE_PERSISTENCE: "false"
-      # Restore the mandatory 3H Binance Futures Demand/Supply directional gate.
-      # It also restores the opposite-direction prefilter before score conflict resolution.
-      # Data staleness, missing snapshots, and ambiguous zones remain fail-closed.
-      SR_3H_DIRECTIONAL_GATE_ENABLED: "true"
-      # Preserve the original v14.27 policy: separate legacy TP-room geometry stays off.
-      AJAY_SR_ROOM_ENABLED: "false"
-      AJAY_SR_ROOM_MODE: "off"
+      # Reject only when an opposing zone blocks TP1; a farther zone leaves
+      # room to take partial profit and move the remaining stop to breakeven.
+      SR_3H_DIRECTIONAL_GATE_ENABLED: "false"
+      AJAY_SR_ROOM_ENABLED: "true"
+      AJAY_SR_ROOM_MODE: "enforce"
       AJAY_SR_REQUIRE_DATA: "true"
-      # Parameters for the restored mandatory 3H Demand/Supply directional gate.
+      # Parameters for the 3H TP1-room gate.
       AJAY_SR_KLINE_LIMIT_1H: "1000"
       AJAY_SR_SWING_LENGTH: "10"
       AJAY_SR_HISTORY_TO_KEEP: "20"
