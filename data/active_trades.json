@@ -48,7 +48,7 @@
     "peak_pnl_pct": 0.642791551882454,
     "mae_pct": -0.09182736455463991,
     "max_drawdown_pct": -0.7346189164370939,
-    "current_pnl_pct": 0.36730945821854694,
+    "current_pnl_pct": 0.09182736455463991,
     "score": 80.0,
     "event_type": "CRT_BEARISH",
     "timeframe": "1h",
@@ -378,7 +378,7 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1798028177733,
+    "last_observation_ts": 1798028479056,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
@@ -767,7 +767,7 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1798028177733,
+    "last_observation_ts": 1798028479056,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
@@ -796,29 +796,24 @@
     "entry_ts": 1798028251385,
     "tp_orders": [
       {
-        "leg": "tp1",
-        "status": "created",
-        "order_id": "2135711403003699200",
-        "client_order_id": null,
-        "price": 0.7354513500000001,
-        "qty": 7.8668,
-        "pnl_pct": 3.85
+        "leg": "tp2",
+        "status": "already_exists",
+        "order_id": "2135711405641916416",
+        "price": 0.6926,
+        "qty": 18.3558
       },
       {
-        "leg": "tp2",
-        "status": "created",
-        "order_id": "2135711405641916416",
-        "client_order_id": null,
-        "price": 0.69261695,
-        "qty": 18.3558,
-        "pnl_pct": 9.45
+        "leg": "tp1",
+        "status": "already_exists",
+        "order_id": "2135711403003699200",
+        "price": 0.7355,
+        "qty": 7.8668
       }
     ],
     "sl_order": {
-      "status": "created",
+      "status": "already_exists",
       "order_id": "2135711398805200896",
-      "client_order_id": null,
-      "stop_price": 0.818443,
+      "stop_price": 0.8184,
       "qty": 26.2226
     },
     "hit_legs": [],
@@ -828,10 +823,10 @@
     "be_last_error": null,
     "sl_order_history": [],
     "manual_exit_order_id": null,
-    "peak_pnl_pct": 0.0,
+    "peak_pnl_pct": 0.36606092299647336,
     "mae_pct": 0.0,
-    "max_drawdown_pct": 0.0,
-    "current_pnl_pct": 0.0,
+    "max_drawdown_pct": -0.27454569224735137,
+    "current_pnl_pct": 0.11766243953458123,
     "score": 85.0,
     "event_type": "LIQUIDITY_SWEEP_RECLAIM",
     "timeframe": "4h",
@@ -1161,11 +1156,15 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1798028253473,
+    "last_observation_ts": 1798028479056,
     "close_journal_pending": false,
     "close_notification_pending": false,
     "close_cleanup_pending": false,
-    "close_cleanup_last_error": null
+    "close_cleanup_last_error": null,
+    "last_exchange_avg_price": 0.7649,
+    "current_price_source": "LIVE_TICKER",
+    "current_position_qty": 26.2226,
+    "protection_last_updated_ts": 1798028485236
   },
   "EVT_F70507B27FB5DB65": {
     "trade_id": "TR_7910A70B012159C680C2528E",
@@ -1186,29 +1185,24 @@
     "entry_ts": 1798028256840,
     "tp_orders": [
       {
-        "leg": "tp1",
-        "status": "created",
-        "order_id": "2135711427452297216",
-        "client_order_id": null,
-        "price": 0.16710870000000003,
-        "qty": 34.52,
-        "pnl_pct": 3.85
+        "leg": "tp2",
+        "status": "already_exists",
+        "order_id": "2135711428454735872",
+        "price": 0.1574,
+        "qty": 80.55
       },
       {
-        "leg": "tp2",
-        "status": "created",
-        "order_id": "2135711428454735872",
-        "client_order_id": null,
-        "price": 0.1573759,
-        "qty": 80.55,
-        "pnl_pct": 9.45
+        "leg": "tp1",
+        "status": "already_exists",
+        "order_id": "2135711427452297216",
+        "price": 0.1671,
+        "qty": 34.52
       }
     ],
     "sl_order": {
-      "status": "created",
+      "status": "already_exists",
       "order_id": "2135711423211855872",
-      "client_order_id": null,
-      "stop_price": 0.18596600000000002,
+      "stop_price": 0.186,
       "qty": 115.07
     },
     "hit_legs": [],
@@ -1219,9 +1213,9 @@
     "sl_order_history": [],
     "manual_exit_order_id": null,
     "peak_pnl_pct": 0.0,
-    "mae_pct": 0.0,
-    "max_drawdown_pct": 0.0,
-    "current_pnl_pct": 0.0,
+    "mae_pct": -1.8411967779056275,
+    "max_drawdown_pct": -1.8411967779056275,
+    "current_pnl_pct": -1.8411967779056275,
     "score": 80.0,
     "event_type": "DONCHIAN_RETEST_BREAKOUT",
     "timeframe": "1h",
@@ -1526,6 +1520,14 @@
     "closed_ts": null,
     "duration_min": null,
     "closed": false,
-    "last_observation_ts": 1798028258910
+    "last_observation_ts": 1798028479056,
+    "close_journal_pending": false,
+    "close_notification_pending": false,
+    "close_cleanup_pending": false,
+    "close_cleanup_last_error": null,
+    "last_exchange_avg_price": 0.1738,
+    "current_price_source": "LIVE_TICKER",
+    "current_position_qty": 115.07,
+    "protection_last_updated_ts": 1798028485241
   }
 }
