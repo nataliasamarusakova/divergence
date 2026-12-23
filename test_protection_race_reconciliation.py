@@ -242,10 +242,10 @@ def test_emergency_close_is_skipped_when_tp_fills_during_repair_and_sl_is_resize
     ro.reconcile_all_open_positions()
 
     assert emergency_calls == []
-    skipped = [row for row in actions if row.get("record_type") == "PROTECTION_EMERGENCY_CLOSE_SKIPPED"]
-    assert len(skipped) == 1
-    assert skipped[0]["reason"] == "FRESH_LIVE_SL_VALID_AFTER_POSITION_CHANGE"
-    assert skipped[0]["position_qty"] == pytest.approx(75.0)
+    # The post-repair audit now uses the fresh 75-unit exchange quantity,
+    # so it accepts the resized SL directly and never enters the emergency-close path.
+    assert not [row for row in actions if row.get("record_type") == "PROTECTION_REPAIR_FAILED_UNPROTECTED"]
+    assert not [row for row in actions if row.get("record_type") == "PROTECTION_EMERGENCY_CLOSE_RESULT"]
 
 
 def _patch_emergency_close_prerequisites(monkeypatch, bingx, positions, protection, post_response=None):
@@ -431,6 +431,9 @@ def test_failed_tp_cleanup_still_persists_all_returned_order_ids(monkeypatch):
     ensure_calls = []
 
     monkeypatch.setattr(ro, "get_positions", lambda **kwargs: [position])
+    monkeypatch.setattr(ro, "get_position_directional", lambda *a, **k: {
+        "status": "found", "positionAmt": "100", "avgPrice": "100", "entryPrice": "100",
+    })
     monkeypatch.setattr(ro, "get_open_orders_snapshot", lambda **kwargs: {
         "status": "ok", "orders": [sl, tp2],
     })

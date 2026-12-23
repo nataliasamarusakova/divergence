@@ -3206,7 +3206,9 @@ def check_funding_filter(
     if not math.isfinite(fr_val):
         return (False, "FUNDING_REQUIRED_INVALID_FUNDING_DATA") if FUNDING_REQUIRED else (True, "INVALID_FUNDING_DATA")
 
-    d = str(direction).upper()
+    d = str(direction).strip().upper()
+    if d not in {"LONG", "SHORT"}:
+        return False, "INVALID_DIRECTION"
     event_upper = str(event_type or "").upper()
     is_liq_squeeze = _is_liquidation_squeeze_event(event_upper)
 
@@ -3969,7 +3971,23 @@ def _missing_tp_order_state(
                 "reason": f"protection_submission_state_unknown:{leg}",
                 "orders": results,
             }
-        tp = next((item for item in leg_rows if item.get("order_id") not in (None, "")), None)
+        tracked_order_rows = [
+            item for item in leg_rows
+            if str(item.get("order_id") or item.get("orderId") or "").strip()
+        ]
+        # A leg can have multiple historical exchange orders after replacement.
+        # Until every historical ID is resolved, do not let an older canceled
+        # order hide a newer active/filled order and authorize a duplicate TP.
+        if len(tracked_order_rows) > 1:
+            return {
+                "status": "unknown",
+                "reason": f"multiple_tracked_orders_require_resolution:{leg}",
+                "orders": [
+                    {"leg": leg, "order_id": str(item.get("order_id") or item.get("orderId") or "")}
+                    for item in tracked_order_rows
+                ],
+            }
+        tp = tracked_order_rows[0] if tracked_order_rows else None
         if tp is None:
             # A row recorded as deferred proves no conditional order was sent.
             # A definitive API rejection is also replaceable; a transport or
@@ -4425,7 +4443,18 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
             mark_issue("unknown", "unparseable_exchange_position_fields", symbol=bx_symbol)
             continue
 
-        if not math.isfinite(amt) or not math.isfinite(avg_price) or amt == 0 or avg_price <= 0:
+        if math.isfinite(amt) and amt == 0:
+            # Some exchange snapshots include flat rows. They are not active
+            # positions and must not poison the cycle-wide reconciliation gate.
+            record_action({
+                "record_type": "RECONCILIATION_FLAT_POSITION_ROW_SKIPPED",
+                "symbol": bx_symbol,
+                "position_qty_raw": p.get("positionAmt"),
+                "ts": int(time.time() * 1000),
+            })
+            continue
+
+        if not math.isfinite(amt) or not math.isfinite(avg_price) or avg_price <= 0:
             mark_issue("unknown", "invalid_exchange_position_fields", symbol=bx_symbol)
             # Invalid exchange payloads must not flow into protection repair,
             # active-trade state, or journals as NaN/Infinity quantities/prices.
@@ -5016,10 +5045,60 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
         expected_sl_price = desired_repair_sl_price if desired_repair_sl_price is not None else (
             avg_price * (1.0 - sl_pct / 100.0) if direction == "LONG" else avg_price * (1.0 + sl_pct / 100.0)
         )
-        post_sl_valid, post_sl_audit = _audit_exact_single_sl(
-            post_repair, direction=direction, avg_price=avg_price,
-            expected_price=expected_sl_price, expected_qty=qty,
-        )
+        if post_repair.get("status") != "ok":
+            post_sl_valid, post_sl_audit = False, {
+                "audit_reason": "POST_REPAIR_OPEN_ORDERS_STATE_UNAVAILABLE",
+                "response": post_repair,
+            }
+        else:
+            # Immediate MARKET TP can reduce (or close) the position inside
+            # ensure_directional_protection(). Never audit the resized SL
+            # against the pre-repair quantity.
+            try:
+                post_position = get_position_directional(
+                    bx_symbol, direction, close_connection=True,
+                )
+            except Exception as exc:
+                post_position = {
+                    "status": "error",
+                    "error": f"post_repair_position_query:{type(exc).__name__}:{exc}",
+                }
+            post_position_status = str(post_position.get("status") or "").lower() if isinstance(post_position, dict) else "error"
+            if post_position_status == "found":
+                post_repair_qty = abs(_safe_float(post_position.get("positionAmt"), 0.0))
+                if not math.isfinite(post_repair_qty) or post_repair_qty <= 0:
+                    mark_issue("unknown", "post_repair_position_quantity_invalid", symbol=bx_symbol, direction=direction)
+                    continue
+                post_sl_valid, post_sl_audit = _audit_exact_single_sl(
+                    post_repair, direction=direction, avg_price=avg_price,
+                    expected_price=expected_sl_price, expected_qty=post_repair_qty,
+                )
+                post_sl_audit["expected_qty_source"] = "fresh_post_repair_position"
+                post_sl_audit["expected_qty"] = post_repair_qty
+            elif post_position_status == "not_found":
+                # The position may have been fully closed by an immediate TP.
+                # Do not misclassify that as a missing/undersized stop.
+                mark_issue("deferred", "position_closed_during_protection_repair_lifecycle_reconciliation_required", symbol=bx_symbol, direction=direction)
+                record_action({
+                    "record_type": "PROTECTION_REPAIR_POSITION_CLOSED_DURING_REPAIR",
+                    "event_id": (matched_trade or {}).get("event_id"),
+                    "symbol": bx_symbol, "direction": direction,
+                    "repair_status": status,
+                    "returned_tps": repaired_tp if isinstance(repaired_tp, list) else [],
+                    "position_snapshot": post_position,
+                    "ts": int(time.time() * 1000),
+                })
+                continue
+            else:
+                mark_issue("unknown", "post_repair_position_state_unavailable", symbol=bx_symbol, direction=direction)
+                record_action({
+                    "record_type": "PROTECTION_POST_REPAIR_POSITION_UNKNOWN",
+                    "event_id": (matched_trade or {}).get("event_id"),
+                    "symbol": bx_symbol, "direction": direction,
+                    "position_snapshot": post_position,
+                    "ts": int(time.time() * 1000),
+                })
+                continue
         if post_repair.get("status") != "ok":
             mark_issue("unknown", f"post_repair_protection_state_unknown:{post_repair.get('error') or post_repair.get('status')}", symbol=bx_symbol, direction=direction)
             record_action({
@@ -5150,10 +5229,14 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
                 continue
 
         if status in {"PROTECTED", "SL_ONLY"} and repaired_tp and repaired_sl:
+            final_tp_orders = _merge_tp_tracking_orders(
+                matched_trade.get("tp_orders", []) if isinstance(matched_trade, dict) else [],
+                repaired_tp,
+            )
             tracked = update_active_trade_protection(
                 symbol=bx_symbol,
                 direction=direction,
-                tp_orders=repaired_tp,
+                tp_orders=final_tp_orders,
                 sl_result=repaired_sl,
                 effective_tp_levels=res.get("effective_tp_levels"),
                 tp_mode=res.get("tp_mode"),
@@ -6295,6 +6378,39 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         setup_for_fill["effective_weighted_rr"] = protection["effective_weighted_rr"]
 
     protection_status = str(protection.get("status", "")).upper()
+    if protection_status == "CLOSED_BY_IMMEDIATE_TP":
+        # The exchange confirmed the position is flat on two independent reads.
+        # Keep the original fill quantity and executed TP identities in the
+        # returned result so the normal journal/tracker path can reconcile the
+        # completed lifecycle; never send an emergency close against a flat side.
+        record_action({
+            "record_type": "POST_FILL_POSITION_CLOSED_BY_IMMEDIATE_TP",
+            "event_id": event_id,
+            "symbol": to_bx_symbol(symbol),
+            "direction": direction,
+            "entry_qty": actual_qty,
+            "tp_orders": protection.get("tp_orders", []),
+            "protection_audit": protection.get("protection_audit"),
+            "emergency_close_attempted": False,
+            "ts": int(time.time() * 1000),
+        })
+        return {
+            "status": "opened_protection_check_required",
+            "mode": EXECUTION_MODE,
+            "order_id": order_id,
+            "open_result": opened,
+            "position": {**position, "positionAmt": actual_qty, "avgPrice": actual_avg_price},
+            "protection": protection,
+            "sl_pct": sl_pct,
+            "tp_levels": tp_levels,
+            "execution_quality": execution_quality,
+            "setup_used_for_protection": setup_for_fill,
+            "fill_ts_ms": fill_ts_ms,
+            "notional_usdt": actual_avg_price * actual_qty,
+            "leverage": opened.get("leverage"),
+            "planned_risk_usdt": (actual_avg_price * actual_qty) * planned_risk_pct / 100.0,
+        }
+
     if REQUIRE_MULTI_TP:
         effective_levels = protection.get("effective_tp_levels") if isinstance(protection.get("effective_tp_levels"), list) else []
         effective_rr = _safe_float(protection.get("effective_weighted_rr"), 0.0)
