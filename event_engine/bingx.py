@@ -2439,6 +2439,8 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str, *, pre
         max_lev = int(c.get("maxShortLeverage" if direction == "SHORT" else "maxLongLeverage") or c.get("maxLeverage") or MAX_LEVERAGE)
     except (TypeError, ValueError) as exc:
         return {"status": "error", "error": f"invalid contract parameters: {exc}", "symbol": bx}
+    if prec < 0:
+        return {"status": "error", "error": "invalid negative quantity precision", "symbol": bx}
 
     contract_metadata = {
         "quantityPrecision": c.get("quantityPrecision"), "tradeMinQuantity": c.get("tradeMinQuantity"),
@@ -4291,6 +4293,8 @@ def ensure_directional_protection(
         min_qty = float(contract.get("tradeMinQuantity") or contract.get("minQty") or 0)
     except (TypeError, ValueError) as exc:
         return {"status": "error", "error": f"invalid contract parameters: {exc}"}
+    if precision < 0 or price_precision < 0:
+        return {"status": "error", "error": "invalid negative contract precision"}
 
     position_qty = _round_qty(qty, precision)
     if position_qty <= 0 or (min_qty > 0 and position_qty < min_qty):
@@ -4731,6 +4735,25 @@ def ensure_directional_protection(
                 residual_protection, direction=direction, avg_price=avg_price,
                 expected_price=desired_sl_price, expected_qty=expected_residual_qty,
             )
+            if (
+                not residual_sl_valid
+                and residual_sl_audit.get("audit_reason") == "SL_QTY_MISMATCH"
+            ):
+                replacement, replacement_audit = _replace_sl_for_residual_position(
+                    symbol=symbol,
+                    direction=direction,
+                    existing_protection=residual_protection,
+                    avg_price=avg_price,
+                    desired_sl_price=desired_sl_price,
+                    expected_qty=expected_residual_qty,
+                    precision=precision,
+                    price_precision=price_precision,
+                    trade_id=trade_id,
+                )
+                residual_sl_audit = replacement_audit
+                if replacement is not None:
+                    sl_result = replacement
+                    residual_sl_valid = True
             verified_sl_valid = bool(residual_sl_valid)
             protection_audit = {
                 **(residual_sl_audit if isinstance(residual_sl_audit, dict) else {}),
@@ -4794,6 +4817,139 @@ def ensure_directional_protection(
         "sl_result": sl_result,
         "protection_audit": protection_audit,
     }
+
+
+def _replace_sl_for_residual_position(
+    *,
+    symbol: str,
+    direction: str,
+    existing_protection: dict,
+    avg_price: float,
+    desired_sl_price: float,
+    expected_qty: float,
+    precision: int,
+    price_precision: int,
+    trade_id: str | None,
+) -> tuple[dict | None, dict[str, Any]]:
+    sl_orders = existing_protection.get("sl_orders") if isinstance(existing_protection, dict) else None
+    if (
+        not isinstance(existing_protection, dict)
+        or existing_protection.get("status") != "ok"
+        or not isinstance(sl_orders, list)
+        or len(sl_orders) != 1
+        or not isinstance(sl_orders[0], dict)
+    ):
+        return None, {"audit_reason": "SL_RESIZE_REQUIRES_ONE_VERIFIED_ORDER"}
+
+    old_sl = sl_orders[0]
+    if not _validate_sl_order_for_position(
+        old_sl, direction, avg_price, expected_price=desired_sl_price,
+    ):
+        return None, {"audit_reason": "SL_RESIZE_EXISTING_ORDER_INVALID"}
+
+    old_order_id = str(old_sl.get("orderId") or "")
+    cancelled, cancel_note = _cancel_protection_order_verified(symbol, direction, old_sl)
+    if not cancelled:
+        return None, {
+            "audit_reason": "SL_RESIZE_CANCEL_FAILED",
+            "old_sl_order_id": old_order_id,
+            "cancel_error": cancel_note,
+        }
+
+    try:
+        live_position = get_position_directional(symbol, direction, close_connection=True)
+    except Exception as exc:
+        return None, {
+            "audit_reason": "SL_RESIZE_POSITION_LOOKUP_FAILED",
+            "old_sl_order_id": old_order_id,
+            "error": f"{type(exc).__name__}:{exc}",
+        }
+
+    live_status = str(live_position.get("status", "")).lower() if isinstance(live_position, dict) else "error"
+    live_qty = abs(_safe_float(live_position.get("positionAmt"), 0.0)) if isinstance(live_position, dict) else 0.0
+    qty_tolerance = max(1e-8, expected_qty * 0.001)
+    if (
+        live_status != "found"
+        or not math.isfinite(live_qty)
+        or live_qty <= 0
+        or abs(live_qty - expected_qty) > qty_tolerance
+    ):
+        return None, {
+            "audit_reason": "SL_RESIZE_POSITION_CHANGED",
+            "old_sl_order_id": old_order_id,
+            "expected_qty": expected_qty,
+            "observed_qty": live_qty,
+            "position_snapshot": live_position,
+        }
+
+    replacement_qty = _round_qty(live_qty, precision)
+    if replacement_qty <= 0 or not _qty_matches_position(replacement_qty, live_qty):
+        return None, {
+            "audit_reason": "SL_RESIZE_QUANTITY_INVALID",
+            "old_sl_order_id": old_order_id,
+            "expected_qty": expected_qty,
+            "observed_qty": live_qty,
+            "replacement_qty": replacement_qty,
+        }
+
+    bx_symbol = to_bx_symbol(symbol)
+    params = {
+        "symbol": bx_symbol,
+        "side": "SELL" if direction == "LONG" else "BUY",
+        "positionSide": direction,
+        "type": "STOP_MARKET",
+        "workingType": "MARK_PRICE",
+        "stopPrice": _format_price(desired_sl_price, price_precision),
+        "quantity": _format_qty(replacement_qty, precision),
+    }
+    response = _post_protection_order_verified(
+        symbol, direction, params, build_sl_client_order_id(trade_id),
+    )
+    if not isinstance(response, dict) or response.get("code") not in (0, "0"):
+        return None, {
+            "audit_reason": "SL_RESIZE_REPLACEMENT_FAILED",
+            "old_sl_order_id": old_order_id,
+            "replacement_error": (
+                response.get("msg", "malformed response")
+                if isinstance(response, dict) else "malformed response"
+            ),
+            "replacement_response": response,
+        }
+
+    try:
+        verified_protection = get_open_protection_directional(symbol, direction)
+    except Exception as exc:
+        return None, {
+            "audit_reason": "SL_RESIZE_READBACK_FAILED",
+            "old_sl_order_id": old_order_id,
+            "replacement_error": f"{type(exc).__name__}:{exc}",
+        }
+    valid, audit = _audit_exact_single_sl(
+        verified_protection,
+        direction=direction,
+        avg_price=avg_price,
+        expected_price=desired_sl_price,
+        expected_qty=replacement_qty,
+    )
+    audit = {
+        **audit,
+        "sl_resize_old_order_id": old_order_id,
+        "sl_resize_cancel_note": cancel_note,
+        "sl_resize_position_qty": live_qty,
+        "sl_resize_expected_qty": expected_qty,
+    }
+    if not valid:
+        return None, audit
+
+    data = response.get("data") if isinstance(response.get("data"), dict) else {}
+    order = data.get("order") if isinstance(data.get("order"), dict) else data
+    return {
+        "status": "resized",
+        "order_id": str(order.get("orderId") or ""),
+        "client_order_id": order.get("clientOrderId") or None,
+        "stop_price": desired_sl_price,
+        "qty": replacement_qty,
+    }, audit
 
 
 def _validate_sl_order_for_position(

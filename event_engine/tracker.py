@@ -4616,7 +4616,6 @@ def update_active_trades() -> None:
                         "sl_order_raw": filled_sl_raw_order,
                         "sl_order_history": list(trade.get("sl_order_history", [])) if isinstance(trade.get("sl_order_history"), list) else [],
                         "manual_exit_order_id": trade.get("manual_exit_order_id"),
-                        "sl_order_history": list(trade.get("sl_order_history", [])) if isinstance(trade.get("sl_order_history"), list) else [],
                         "exit_order_ids": sorted({
                             str(x) for x in (
                                 [filled_sl_id, trade.get("manual_exit_order_id")]

@@ -32,7 +32,7 @@ SR_SOURCE_INTERVAL_MS = 60 * 60 * 1000
 # Binance Futures does not provide a native 3h kline interval. Use its native 1h
 # contract candles and aggregate only complete UTC-aligned groups of three.
 SR_SOURCE_KLINE_LIMIT_1H = max(300, min(1500, int(os.environ.get("AJAY_SR_KLINE_LIMIT_1H", "1000"))))
-# User-approved hard rule: candidate must be within 3% of nearest actionable zone.
+# User-approved hard rule: candidate must be within 3.5% of nearest actionable zone.
 SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.5
 SR_SWING_LENGTH = max(1, int(os.environ.get("AJAY_SR_SWING_LENGTH", "10")))
 SR_HISTORY_TO_KEEP = max(5, min(50, int(os.environ.get("AJAY_SR_HISTORY_TO_KEEP", "20"))))
@@ -250,11 +250,13 @@ def get_cached_sr_snapshot(
             if cached is not None:
                 cached_copy = dict(cached)
                 cached_ts = int(cached_copy.get("latest_closed_timestamp") or 0)
+                now_ms = int(time.time() * 1000)
+                latest_closed_ts = (now_ms // SR_INTERVAL_MS) * SR_INTERVAL_MS - SR_INTERVAL_MS
                 cached_age = max(
                     0.0,
-                    (time.time() * 1000 - (cached_ts + SR_INTERVAL_MS - 1)) / 60_000.0,
+                    (now_ms - (cached_ts + SR_INTERVAL_MS - 1)) / 60_000.0,
                 )
-                if cached_ts > 0 and cached_age <= SR_MAX_DATA_AGE_MIN:
+                if cached_ts == latest_closed_ts and cached_age <= SR_MAX_DATA_AGE_MIN:
                     cached_copy["latest_closed_age_min"] = cached_age
                     return cached_copy
                 _CACHE.pop(key, None)
@@ -695,12 +697,14 @@ def evaluate_sr_room(
     if len(target_rrs) >= 3:
         result["room_margin_to_tp3_r"] = distance_r - float(target_rrs[2])
 
-    # The trading rule is intentionally literal: only an opposing zone that reaches
-    # the FIRST take-profit invalidates the entry. A safety buffer is reported for
-    # diagnostics but does not move the hard TP1 boundary. A zone after TP1 is not
-    # an entry veto and does not mutate the TP ladder.
+    # Keep enough room beyond TP1 for the partial fill and the configured BE
+    # transition to complete before price reaches the opposing zone.
     tp1 = target_prices[0]
-    blocks_tp1 = (d == "LONG" and near_edge <= tp1) or (d == "SHORT" and near_edge >= tp1)
+    clearance_after_tp1 = near_edge - tp1 if d == "LONG" else tp1 - near_edge
+    buffer_r = buffer / risk_distance
+    result["room_price_after_tp1"] = clearance_after_tp1
+    result["room_margin_after_tp1_buffer_r"] = distance_r - float(target_rrs[0]) - buffer_r
+    blocks_tp1 = clearance_after_tp1 <= buffer
     if blocks_tp1:
         result.update({
             "room_status": "OPPOSING_ZONE_BEFORE_TP1",
