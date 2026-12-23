@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1797988912351,
+  "updated_ts": 1797989203104,
   "events": [
     {
       "event_id": "EVT_3D77DC9C67B87510",
@@ -2025,6 +2025,61 @@
         "range_high": 0.009321,
         "range_low": 0.009026,
         "manipulation_depth_atr": 0.2853615142864727,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_A3498B5292AD73EB",
+      "symbol": "ETHFI",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "REGULAR_BEARISH_BINGX_CVD",
+      "timestamps": {
+        "pivot_1_ts": 1797940799999,
+        "pivot_2_ts": 1797980399999,
+        "detected_at_ts": 1797987599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.349,
+        "p1_price": 0.3584,
+        "p2_price": 0.3743,
+        "p1_indicator": -3937921.53228,
+        "p2_indicator": -4189156.1340299994,
+        "bars_between": 11,
+        "price_delta_atr": 2.8241394244974853,
+        "price_delta_pct": 4.436383928571436,
+        "volume_ratio_20": 2.186670798021054,
+        "volume_confirmation_enabled": true,
+        "vwap": 0.35213333333333335,
+        "vwap_distance_pct": 0.8898144642181116,
+        "engine": "DIVERGENCE",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_239166EE7302635D",
+      "symbol": "ETHFI",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "EMA_PULLBACK_CONTINUATION",
+      "timestamps": {
+        "pivot_1_ts": 1797987599999,
+        "pivot_2_ts": 1797987599999,
+        "detected_at_ts": 1797987599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.349,
+        "ema_fast": 0.35468053069478495,
+        "ema_slow": 0.3603070323330411,
+        "ema200": 0.36486384121073295,
+        "body_atr": 1.5671266906165506,
+        "volume_ratio": 2.186670798021054,
+        "trigger_level": 0.35468053069478495,
+        "requires_retest": true,
+        "engine": "EMA_PULLBACK",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
