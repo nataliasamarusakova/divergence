@@ -2836,7 +2836,9 @@ def check_btc_regime(
     chg_1h_pct = ((last_close - prev_1h) / prev_1h) * 100.0
     chg_4h_pct = ((last_close - prev_4h) / prev_4h) * 100.0
 
-    d = str(direction).upper()
+    d = str(direction).strip().upper()
+    if d not in {"LONG", "SHORT"}:
+        return False, "INVALID_DIRECTION"
     if d == "LONG":
         if chg_1h_pct < -1.2:
             return False, f"BTC_DUMPING_1H ({chg_1h_pct:.2f}%)"

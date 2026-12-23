@@ -3542,21 +3542,29 @@ def resolve_entry_order_pending() -> dict[str, int]:
         order_id = str(quarantine.get("entry_order_id") or "").strip()
         client_id = str(quarantine.get("entry_client_order_id") or "").strip()
         source_event_id = str(quarantine.get("entry_order_resolution_source_event_id") or "").strip()
-        if not symbol or direction not in {"LONG", "SHORT"} or not order_id or not client_id or not source_event_id:
+        if not symbol or direction not in {"LONG", "SHORT"} or not client_id or not source_event_id:
             continue
 
-        try:
-            order_state = get_order(symbol, order_id)
-        except Exception as exc:
-            order_state = {"status": "error", "error": type(exc).__name__}
-        if isinstance(order_state, dict) and order_state.get("status") == "absent" and int(_safe_float(order_state.get("code"), 0)) == 109421:
+        # A POST acknowledgement may contain clientOrderId but no exchange
+        # orderId. In that case query by client ID directly; do not strand the
+        # quarantine forever merely because the response omitted orderId.
+        if order_id:
             try:
-                client_state = get_order_by_client_order_id(symbol, client_id)
+                order_state = get_order(symbol, order_id)
             except Exception as exc:
-                client_state = {"status": "error", "error": type(exc).__name__}
-            if not isinstance(client_state, dict) or client_state.get("status") != "absent" or int(_safe_float(client_state.get("code"), 0)) != 109421:
+                order_state = {"status": "error", "error": type(exc).__name__}
+            if not (
+                isinstance(order_state, dict)
+                and order_state.get("status") == "absent"
+                and int(_safe_float(order_state.get("code"), 0)) == 109421
+            ):
                 continue
-        else:
+
+        try:
+            client_state = get_order_by_client_order_id(symbol, client_id)
+        except Exception as exc:
+            client_state = {"status": "error", "error": type(exc).__name__}
+        if not isinstance(client_state, dict) or client_state.get("status") != "absent" or int(_safe_float(client_state.get("code"), 0)) != 109421:
             continue
 
         source_attempt = next((x for x in reversed(journal)

@@ -4715,9 +4715,67 @@ def ensure_directional_protection(
         live_status = str(live_position.get("status", "")).lower() if isinstance(live_position, dict) else "error"
         live_qty = abs(_safe_float(live_position.get("positionAmt"), 0.0)) if isinstance(live_position, dict) else 0.0
         qty_tolerance = max(1e-8, position_qty * 0.001)
-        if (live_status != "found" or expected_residual_qty <= 0
-                or not math.isfinite(live_qty)
-                or abs(live_qty - expected_residual_qty) > qty_tolerance):
+        first_read_flat = (
+            live_status == "not_found"
+            or (live_status == "found" and math.isfinite(live_qty) and live_qty <= qty_tolerance)
+        )
+        if expected_residual_qty <= qty_tolerance and first_read_flat:
+            # Every immediate MARKET TP appears to have consumed the position.
+            # Confirm flatness independently before treating this as a completed
+            # trade rather than a failed protection installation.
+            try:
+                flat_confirmation = get_position_directional(symbol, direction, close_connection=True)
+            except Exception as exc:
+                flat_confirmation = {
+                    "status": "error",
+                    "error": f"post_market_tp_flat_confirmation:{type(exc).__name__}:{exc}",
+                }
+            flat_confirmation_status = (
+                str(flat_confirmation.get("status") or "").lower()
+                if isinstance(flat_confirmation, dict) else "error"
+            )
+            second_flat_qty = (
+                abs(_safe_float(flat_confirmation.get("positionAmt"), 0.0))
+                if isinstance(flat_confirmation, dict) else float("inf")
+            )
+            second_read_flat = (
+                flat_confirmation_status == "not_found"
+                or (flat_confirmation_status == "found" and math.isfinite(second_flat_qty) and second_flat_qty <= qty_tolerance)
+            )
+            if second_read_flat:
+                effective_levels = [
+                    {
+                        "leg": str(level["leg"]),
+                        "pnl_pct": float(level["pnl_pct"]),
+                        "close_fraction": float(target_qty / position_qty) if position_qty > 0 else 0.0,
+                        "qty": float(target_qty),
+                    }
+                    for level, target_qty in zip(tp_levels_norm, desired_qtys)
+                ]
+                effective_weighted_rr = _effective_weighted_rr(effective_levels, stop_loss_pct)
+                return {
+                    "status": "CLOSED_BY_IMMEDIATE_TP",
+                    "symbol": symbol,
+                    "bx_symbol": bx_symbol,
+                    "direction": direction,
+                    "avg_price": avg_price,
+                    "qty": position_qty,
+                    "tp_mode": tp_mode,
+                    "effective_tp_levels": effective_levels,
+                    "effective_weighted_rr": effective_weighted_rr,
+                    "tp_orders": tp_results,
+                    "tp_repair_state": "attempted",
+                    "stale_tp_cancellations": stale_tp_cancellations,
+                    "sl_result": sl_result,
+                    "protection_audit": {
+                        "audit_reason": "POSITION_CLOSED_BY_ALL_IMMEDIATE_MARKET_TPS",
+                        "expected_residual_qty": expected_residual_qty,
+                        "first_flat_confirmation": live_position,
+                        "second_flat_confirmation": flat_confirmation,
+                    },
+                }
+            # An ambiguous second read is not proof of flatness. Continue through
+            # the ordinary fail-closed protection path below.
             verified_sl_valid = False
             protection_audit = {
                 **(protection_audit if isinstance(protection_audit, dict) else {}),
