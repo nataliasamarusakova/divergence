@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798151238506,
+  "updated_ts": 1798151569884,
   "events": [
     {
       "event_id": "EVT_E7CD19FC5B2B84CE",
@@ -797,6 +797,35 @@
         "range_high": 4.977,
         "range_low": 4.906,
         "manipulation_depth_atr": 0.31022419320893513,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_E9DB66C1B489C230",
+      "symbol": "Q",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "LIQUIDITY_SWEEP_RECLAIM",
+      "timestamps": {
+        "pivot_1_ts": 1798084799999,
+        "pivot_2_ts": 1798149599999,
+        "detected_at_ts": 1798149599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.02476,
+        "swept_level": 0.02455,
+        "sweep_depth_atr": 0.29412747524821087,
+        "reclaim_displacement_atr": 0.23756449923894182,
+        "rejection_wick_fraction": 0.6527777777777783,
+        "atr_reference": "previous_bar",
+        "atr_reference_ts": 1798145999999,
+        "lookback_bars": 20,
+        "volume_ratio": 1.109655754234683,
+        "trigger_level": 0.02455,
+        "requires_retest": true,
+        "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
