@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798215138030,
+  "updated_ts": 1798215441783,
   "events": [
     {
       "event_id": "EVT_58818DE39C00E030",
@@ -2502,6 +2502,30 @@
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_6C3CECBDBE9B4CD1",
+      "symbol": "JTO",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1798185599999,
+        "pivot_2_ts": 1798214399999,
+        "detected_at_ts": 1798214399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.17,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.1749,
+        "range_high": 0.1749,
+        "range_low": 0.1694,
+        "manipulation_depth_atr": 1.896675114451607,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
