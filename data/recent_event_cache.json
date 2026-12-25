@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798186084042,
+  "updated_ts": 1798186323924,
   "events": [
     {
       "event_id": "EVT_9BF8995C8C1FBE26",
@@ -1949,6 +1949,60 @@
         "range_high": 0.372,
         "range_low": 0.3527,
         "manipulation_depth_atr": 0.32554951099582297,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_3BE70EE0FB896FBE",
+      "symbol": "BLESS",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "MA_COMPRESSION_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798181999999,
+        "pivot_2_ts": 1798181999999,
+        "detected_at_ts": 1798181999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.009403,
+        "compression_ratio": 0.2174466586579912,
+        "ma_spread_atr": 0.053261358560139374,
+        "compression_threshold": 0.24493988037733413,
+        "breakout_atr": 0.6146208719569404,
+        "volume_ratio": 2.333975989358649,
+        "requires_retest": true,
+        "trigger_level": 0.009266,
+        "engine": "MA_COMPRESSION",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_5A58EC00186E0645",
+      "symbol": "BLESS",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1798171199999,
+        "pivot_2_ts": 1798181999999,
+        "detected_at_ts": 1798181999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.009403,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.009199,
+        "zone_high": 0.009199,
+        "zone_low": 0.008922,
+        "bos_level": 0.009266,
+        "ob_ts": 1798174799999,
+        "displacement_atr": 1.2516731625984399,
+        "volume_ratio": 2.333975989358649,
+        "body_fraction": 0.5535714285714269,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
