@@ -235,6 +235,16 @@ jobs:
       # Tests use isolated temporary state and do not consume those runtime files,
       # so key the success marker on the complete non-runtime repository tree plus
       # the installed Python environment rather than on the commit SHA.
+      - name: Validate clean 4H release tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -e test_sr_3h_directional_gate.py ]; then
+            echo "::error::Obsolete test_sr_3h_directional_gate.py remains in the repository. Replace the old tree with the clean release; do not overlay files."
+            exit 1
+          fi
+          test -f test_sr_4h_directional_gate.py
+
       - name: Build exact regression-test fingerprint
         id: pytest-fingerprint
         shell: bash
