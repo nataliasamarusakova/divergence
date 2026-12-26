@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, List, Tuple
 
 from event_engine.version import APP_VERSION
+from event_engine.signal_classifier import classify_signal, prioritize_vst
 from event_engine.admission import evaluate_entry, finite_number
 from event_engine.paths import DATA_DIR
 
@@ -36,6 +37,7 @@ from event_engine.binance import (
     fetch_price as fetch_binance_price,
 )
 from event_engine.bingx import (
+    entry_guard,
     API_KEY,
     SECRET_KEY,
     BASE_URL,
@@ -805,6 +807,9 @@ def _entry_context(row: Any, ev: dict, btc_regime: dict[str, Any]) -> dict[str, 
         "oi_chg24_pct": _num("oi_chg24_pct"),
         "oi_chg24_status": "KNOWN" if _num("oi_chg24_pct") is not None else "UNKNOWN",
         "oi_chg4h_pct": _num("oi_chg4h_pct"),
+        "price_chg24": _num("price_chg24"),
+        "previous_funding_time_ms": _num("previous_funding_time_ms"),
+        "next_funding_time_ms": _num("next_funding_time_ms"),
         "volume24": _num("volume24"),
         "cvd24": _num("cvd24"),
         "ls_accounts": _num("ls_accounts"),
@@ -6066,6 +6071,9 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         })
 
     log.info("[EXECUTION] Opening market position after all pre-order gates: %s %s at ref price %.8g...", direction, symbol, live_reference)
+    token = entry_guard.set(lambda: _trigger_freshness_status(
+        trigger_meta, max_delay_min=MAX_TRIGGER_TO_ORDER_DELAY_MIN, required=REQUIRE_TRIGGER,
+    )[0])
     try:
         if tp_preflight is not None:
             opened = open_market(
@@ -6085,6 +6093,12 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
     except Exception as exc:
         return {"status": "OPEN_EXCEPTION", "mode": EXECUTION_MODE, "order_id": None, "error": str(exc)}
 
+    finally:
+        entry_guard.reset(token)
+
+    if isinstance(opened, dict) and opened.get("local_trigger_status"):
+        return {"status": opened["local_trigger_status"], "mode": EXECUTION_MODE, "order_id": None,
+                "trigger_age_min": _trigger_age_min(trigger_meta), "error": opened["error"]}
     if not isinstance(opened, dict):
         return {"status": "OPEN_INVALID_RESPONSE", "mode": EXECUTION_MODE, "order_id": None, "raw": repr(opened)}
 
@@ -6588,7 +6602,9 @@ def _trigger_freshness_status(
     # skew. Clamp only after explicitly rejecting implausible future timestamps.
     age = max(0.0, age)
     limit = MAX_TRIGGER_TO_ORDER_DELAY_MIN if max_delay_min is None else float(max_delay_min)
-    if age > max(0.0, limit):
+    if finite_number(limit) is None or limit < 0:
+        return "TRIGGER_LIMIT_INVALID", age
+    if age > limit:
         return "TRIGGER_STALE", age
     return None, age
 
@@ -7865,18 +7881,19 @@ def main() -> None:
                 setup["trend_filter"] = trend_snapshot
             setup["entry_context"] = _entry_context(r, ev, btc_regime_snapshot)
             admission = evaluate_entry(direction, setup)
+            setup["signal_profile"] = classify_signal(direction, setup["entry_context"], admission, int(time.time()*1000))
             setup["admission"] = admission
             counts = stats.setdefault("admission_counts", {})
             counts[admission["reason"]] = counts.get(admission["reason"], 0) + 1
             if not admission["allowed"]:
                 stats["rejected_admission"] = stats.get("rejected_admission", 0) + 1
-                reject_candidate("SHORT_REVERSAL_C1_OR_C6", admission["reason"], admission=admission)
+                reject_candidate("SHORT_REVERSAL_C1_OR_C6", admission["reason"], admission=admission, signal_profile=setup["signal_profile"])
                 continue
             _record_candidate_decision(
                 candidate_id=candidate_id, event_id=event_id, symbol=symbol, direction=direction,
                 event_type=event_type, timeframe=tf, stage="SHORT_REVERSAL_C1_OR_C6",
                 decision="PASSED", reason=admission["reason"], evaluation_ts=int(time.time()*1000),
-                admission=admission,
+                admission=admission, signal_profile=setup["signal_profile"],
             )
             setup["trigger_ok"] = True
             _record_candidate_decision(
@@ -8019,6 +8036,7 @@ def main() -> None:
         detected_ts = _safe_float((event.get("timestamps") or {}).get("detected_at_ts"), 0.0)
         return (-trigger_ts, -_safe_float(item.get("score"), 0.0), -detected_ts, str(item.get("symbol", "")), str(item.get("direction", "")))
     opportunities.sort(key=_opportunity_rank_key)
+    prioritize_vst(opportunities, EXECUTION_MODE)
 
     for rejected in conflict_rejected:
         loser = rejected.get("direction")
@@ -8042,7 +8060,7 @@ def main() -> None:
                  loser, symbol, float(rejected.get("score", 0)), rejected.get("event", {}).get("timeframe"),
                  against.get("direction"), symbol, float(against.get("score", 0)), against.get("timeframe"))
 
-    log.info("[RANKING] Unique non-conflicting signals ready: %d (ordered by trigger recency, then setup score).", len(opportunities))
+    log.info("[RANKING] Unique non-conflicting signals ready: %d (trigger recency and score, with same-bar SHORT priority in VST).", len(opportunities))
     for i, opp in enumerate(opportunities[:5], start=1):
         log.info("  [RANKING] #%d: %s %s | Score: %.0f | %s", i, opp['direction'], opp['symbol'], opp['score'], opp['event'].get('event_type'))
 

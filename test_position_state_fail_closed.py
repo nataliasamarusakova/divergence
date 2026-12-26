@@ -1,5 +1,6 @@
 """Regression tests: an unknown BingX position response must never mean flat."""
 
+import pytest
 import os
 import subprocess
 import sys
