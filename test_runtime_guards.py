@@ -116,7 +116,7 @@ def test_vst_explicit_guarded_mode_enforces_portfolio_capacity_and_cooldown(monk
     latest["BTC"] = now_ms - 13 * 60 * 60 * 1000
     assert run_once._symbol_on_cooldown("BTC-USDT", latest, now_ms, 720.0) is False
 
-def test_vst_workflow_has_unlimited_cycle_entry_cap():
+def test_vst_workflow_restores_unlimited_attempts_per_cycle():
     from pathlib import Path
 
     workflow = Path(__file__).parent / ".github" / "workflows" / "event-engine.yml"
@@ -1090,15 +1090,16 @@ def test_tp_leg_rejects_explicit_mismatched_client_order_id():
 
     order = {
         "type": "TAKE_PROFIT_MARKET",
+        "side": "SELL",
         "stopPrice": "105.0",
         "clientOrderId": "EVTTP3ABC123",
     }
-    assert _tp_leg_from_order(order, "tp2", 105.0, 2, "ABC123") is False
-    assert _tp_leg_from_order(order, "tp3", 105.0, 2, "ABC123") is True
+    assert _tp_leg_from_order(order, "tp2", 105.0, 2, "ABC123", direction="LONG") is False
+    assert _tp_leg_from_order(order, "tp3", 105.0, 2, "ABC123", direction="LONG") is True
 
     legacy = dict(order, clientOrderId="EVT_ABC123_TP3")
-    assert _tp_leg_from_order(legacy, "tp2", 105.0, 2, "ABC123") is False
-    assert _tp_leg_from_order(legacy, "tp3", 105.0, 2, "ABC123") is True
+    assert _tp_leg_from_order(legacy, "tp2", 105.0, 2, "ABC123", direction="LONG") is False
+    assert _tp_leg_from_order(legacy, "tp3", 105.0, 2, "ABC123", direction="LONG") is True
 
 
 def test_protection_does_not_reuse_one_existing_tp_order_for_two_legs(monkeypatch):
@@ -1110,10 +1111,10 @@ def test_protection_does_not_reuse_one_existing_tp_order_for_two_legs(monkeypatc
     })
 
     existing_sl = {
-        "orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "95.00", "origQty": "1.0",
+        "orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "95.00", "origQty": "1.0",
     }
     existing_tp = {
-        "orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "stopPrice": "101.00", "origQty": "0.5",
+        "orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101.00", "origQty": "0.5",
     }
     post_calls = []
 
@@ -1462,6 +1463,41 @@ def test_open_market_does_not_retry_canceled_order_without_explicit_executed_qty
     assert result["executed_qty"] is None
     assert len(posts) == 1
 
+
+
+def test_bingx_rest_order_statuses_are_normalized_at_query_boundary(monkeypatch):
+    import event_engine.bingx as bx
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    for raw, expected in (
+        ("PARTIALLYFILLED", "PARTIALLY_FILLED"),
+        ("CANCELLED", "CANCELED"),
+        ("FAILED", "REJECTED"),
+    ):
+        monkeypatch.setattr(bx, "_request", lambda *_a, _raw=raw, **_k: {
+            "code": 0, "data": {"order": {"orderId": "OID-1", "status": _raw, "executedQty": "0.1", "avgPrice": "100"}},
+        })
+        result = bx.get_order("TEST", "OID-1")
+        assert result["order_status"] == expected
+        assert result["exchange_order_status"] == raw
+
+
+def test_entry_order_resolver_cancels_raw_rest_partiallyfilled_and_accepts_cancelled(monkeypatch):
+    from event_engine import bingx as bx
+    reads = iter([
+        {"status": "ok", "order_id": "OID-REST", "order_status": "PARTIALLYFILLED", "executed_qty": 0.1, "avg_price": 100.0},
+        {"status": "ok", "order_id": "OID-REST", "order_status": "CANCELLED", "executed_qty": 0.1, "avg_price": 100.0},
+    ])
+    cancels = []
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: next(reads))
+    monkeypatch.setattr(bx, "cancel_order", lambda _s, oid: cancels.append(oid) or {"code": 0})
+    monkeypatch.setattr(bx.time, "sleep", lambda *_a: None)
+    result = bx._resolve_submitted_market_entry_order(
+        "TEST", "LONG", order_id="OID-REST", client_order_id="CLIENT-REST",
+    )
+    assert result["resolution"] == "filled"
+    assert result["order_status"] == "CANCELLED"
+    assert result["executed_qty"] == pytest.approx(0.1)
+    assert cancels == ["OID-REST"]
 
 def test_emergency_close_after_confirmed_entry_never_treats_not_found_as_closed(monkeypatch):
     from event_engine import bingx as bx
@@ -2579,6 +2615,7 @@ def test_bingx_live_price_109425_quarantines_symbol_and_blocks_repeat(monkeypatc
         return {"symbol": "TEST-USDT", "status": 1, "apiStateOpen": "true"}
 
     monkeypatch.setattr(bx, "_request", fake_request)
+    monkeypatch.setattr(bx, "refresh_contracts", lambda: None)
     monkeypatch.setattr(bx, "get_contract", fake_get_contract)
     assert bx.get_live_price("TEST-USDT") is None
     assert bx.get_live_price("TEST-USDT") is None
@@ -2607,6 +2644,7 @@ def test_bingx_live_price_109425_does_not_block_other_symbols(monkeypatch):
         return {"symbol": str(symbol).upper(), "status": 1, "apiStateOpen": "true"}
 
     monkeypatch.setattr(bx, "_request", fake_request)
+    monkeypatch.setattr(bx, "refresh_contracts", lambda: None)
     monkeypatch.setattr(bx, "get_contract", fake_get_contract)
     for symbol in symbols[:3]:
         assert bx.get_live_price(symbol) is None
@@ -2632,19 +2670,50 @@ def test_bingx_live_price_109425_retries_with_fresh_changed_contract(monkeypatch
             return {"code": 109425, "msg": "trading pair does not exist or is not supported"}
         return {"code": 0, "data": {"symbol": "NEW-USDT", "price": "321.5"}}
 
-    def fake_get_contract(symbol, *, require_fresh=False):
-        lookups.append((str(symbol).upper(), bool(require_fresh)))
-        resolved = "NEW-USDT" if require_fresh else "OLD-USDT"
-        return {"symbol": resolved, "status": 1, "apiStateOpen": "true"}
+    fresh = {"symbol": "OLD-USDT"}
+    def fake_refresh_contracts():
+        fresh["symbol"] = "NEW-USDT"
+        return {"NEW-USDT": {"symbol": "NEW-USDT", "status": 1, "apiStateOpen": "true"}}
+
+    def fake_get_contract(symbol, **kwargs):
+        lookups.append(str(symbol).upper())
+        return {"symbol": fresh["symbol"], "status": 1, "apiStateOpen": "true"}
 
     monkeypatch.setattr(bx, "_request", fake_request)
+    monkeypatch.setattr(bx, "refresh_contracts", fake_refresh_contracts)
     monkeypatch.setattr(bx, "get_contract", fake_get_contract)
     assert bx.get_live_price("OLD-USDT") == pytest.approx(321.5)
     assert calls == ["OLD-USDT", "NEW-USDT"]
-    assert lookups == [("OLD-USDT", False), ("OLD-USDT", True)]
+    assert lookups == ["OLD-USDT", "OLD-USDT"]
     assert "OLD-USDT" not in bx._LIVE_PRICE_INVALID_UNTIL
     _reset_bingx_live_price_guards(bx)
 
+
+
+def test_bingx_live_price_catalog_refresh_failure_does_not_quarantine_symbol(monkeypatch):
+    import event_engine.bingx as bx
+
+    _reset_bingx_live_price_guards(bx)
+    _seed_bingx_contracts(bx, ["TEST-USDT"])
+    calls = {"ticker": 0}
+
+    def fake_request(method, path, params=None, **kwargs):
+        calls["ticker"] += 1
+        return {"code": 109425, "msg": "pair not found"}
+
+    def fail_refresh():
+        raise RuntimeError("temporary catalog transport failure")
+
+    monkeypatch.setattr(bx, "_request", fake_request)
+    monkeypatch.setattr(bx, "refresh_contracts", fail_refresh)
+    assert bx.get_live_price("TEST-USDT") is None
+    assert "TEST-USDT" not in bx._LIVE_PRICE_INVALID_UNTIL
+    # A later cycle is allowed to retry rather than being suppressed by a false
+    # invalid-symbol quarantine.
+    assert bx.get_live_price("TEST-USDT") is None
+    assert calls["ticker"] == 2
+    assert "TEST-USDT" not in bx._LIVE_PRICE_INVALID_UNTIL
+    _reset_bingx_live_price_guards(bx)
 
 def test_bingx_live_price_109429_honors_exchange_retry_after(monkeypatch):
     import event_engine.bingx as bx
@@ -2942,7 +3011,7 @@ def test_entry_quality_mode_normalization(monkeypatch):
     import run_once as ro
     monkeypatch.setenv("ENTRY_QUALITY_MODE", "invalid-value")
     mod = importlib.reload(ro)
-    assert mod.ENTRY_QUALITY_MODE == "shadow"
+    assert mod.ENTRY_QUALITY_MODE == "off"
 
 
 def test_score_thresholds_are_real_admission_gates(monkeypatch):

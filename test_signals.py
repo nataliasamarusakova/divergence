@@ -779,9 +779,9 @@ def test_run_once_uses_trigger_diag_for_score():
 
 def test_tp_order_identity_requires_expected_price():
     from event_engine.bingx import _tp_leg_from_order
-    order = {"type": "TAKE_PROFIT_MARKET", "stopPrice": "105.0", "clientOrderId": "EVT_ABC_TP3"}
-    assert _tp_leg_from_order(order, "tp3", 105.0, 2, "abc") is True
-    assert _tp_leg_from_order(order, "tp3", 106.0, 2, "abc") is False
+    order = {"type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "105.0", "clientOrderId": "EVT_ABC_TP3"}
+    assert _tp_leg_from_order(order, "tp3", 105.0, 2, "abc", direction="LONG") is True
+    assert _tp_leg_from_order(order, "tp3", 106.0, 2, "abc", direction="LONG") is False
 
 
 def test_timeframe_bucket_boundaries_and_cache_helpers(tmp_path, monkeypatch):
@@ -1733,16 +1733,37 @@ def test_symbol_cooldown_uses_only_confirmed_position_opens(tmp_path: Path):
 
 def test_sl_validation_requires_expected_price_and_qty():
     from event_engine import bingx as bx
-    order = {"type": "STOP_MARKET", "stopPrice": "95", "origQty": "1"}
+    order = {"type": "STOP_MARKET", "side": "SELL", "stopPrice": "95", "origQty": "1"}
     assert bx._validate_sl_order_for_position(order, "LONG", 100.0, expected_price=95.0, expected_qty=1.0)
     assert not bx._validate_sl_order_for_position(order, "LONG", 100.0, expected_price=90.0, expected_qty=1.0)
     assert not bx._validate_sl_order_for_position(order, "LONG", 100.0, expected_price=95.0, expected_qty=2.0)
 
 
+
+def test_sl_validation_requires_position_closing_side():
+    from event_engine import bingx as bx
+    good_long = {"type": "STOP_MARKET", "side": "SELL", "stopPrice": "95", "origQty": "1"}
+    wrong_long = {**good_long, "side": "BUY"}
+    missing_side = {k: v for k, v in good_long.items() if k != "side"}
+    good_short = {"type": "STOP_MARKET", "side": "BUY", "stopPrice": "105", "origQty": "1"}
+    assert bx._validate_sl_order_for_position(good_long, "LONG", 100.0, expected_price=95.0, expected_qty=1.0)
+    assert not bx._validate_sl_order_for_position(wrong_long, "LONG", 100.0, expected_price=95.0, expected_qty=1.0)
+    assert not bx._validate_sl_order_for_position(missing_side, "LONG", 100.0, expected_price=95.0, expected_qty=1.0)
+    assert bx._validate_sl_order_for_position(good_short, "SHORT", 100.0, expected_price=105.0, expected_qty=1.0)
+
+
+def test_tp_leg_matching_requires_position_closing_side():
+    from event_engine.bingx import _tp_leg_from_order
+    base = {"type": "TAKE_PROFIT_MARKET", "stopPrice": "105", "clientOrderId": "EVTTP1ABC123"}
+    assert _tp_leg_from_order({**base, "side": "SELL"}, "tp1", 105.0, 2, "ABC123", direction="LONG")
+    assert not _tp_leg_from_order({**base, "side": "BUY"}, "tp1", 105.0, 2, "ABC123", direction="LONG")
+    assert not _tp_leg_from_order(base, "tp1", 105.0, 2, "ABC123", direction="LONG")
+    assert _tp_leg_from_order({**base, "side": "BUY"}, "tp1", 105.0, 2, "ABC123", direction="SHORT")
+
 def test_sl_validation_accepts_break_even_only_when_explicitly_expected():
     from event_engine import bingx as bx
-    long_be = {"type": "STOP_MARKET", "stopPrice": "100", "origQty": "1"}
-    short_be = {"type": "STOP_MARKET", "stopPrice": "100", "origQty": "1"}
+    long_be = {"type": "STOP_MARKET", "side": "SELL", "stopPrice": "100", "origQty": "1"}
+    short_be = {"type": "STOP_MARKET", "side": "BUY", "stopPrice": "100", "origQty": "1"}
 
     assert bx._validate_sl_order_for_position(long_be, "LONG", 100.0, expected_price=100.0, expected_qty=1.0)
     assert bx._validate_sl_order_for_position(short_be, "SHORT", 100.0, expected_price=100.0, expected_qty=1.0)
@@ -1761,7 +1782,7 @@ def test_ensure_protection_accepts_existing_break_even_sl_without_emergency_clos
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
     })
     be_sl = {
-        "orderId": "BE1", "type": "STOP_MARKET", "stopPrice": "100.00", "origQty": "1.0",
+        "orderId": "BE1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "100.00", "origQty": "1.0",
     }
     monkeypatch.setattr(
         bx, "get_open_protection_directional",
@@ -2024,9 +2045,9 @@ def test_retry_pending_notifications_preserves_sent_state_after_legacy_be_suppre
 
 def test_tp_leg_identity_works_without_client_order_id():
     from event_engine import bingx as bx
-    order = {"type": "TAKE_PROFIT_MARKET", "stopPrice": "105.00", "origQty": "1"}
-    assert bx._tp_leg_from_order(order, "tp1", 105.0, 2, None) is True
-    assert bx._tp_leg_from_order(order, "tp1", 106.0, 2, None) is False
+    order = {"type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "105.00", "origQty": "1"}
+    assert bx._tp_leg_from_order(order, "tp1", 105.0, 2, None, direction="LONG") is True
+    assert bx._tp_leg_from_order(order, "tp1", 106.0, 2, None, direction="LONG") is False
 
 
 def test_ensure_protection_caps_legacy_three_tp_input_to_two_orders(monkeypatch):
@@ -2837,8 +2858,8 @@ def test_ensure_protection_fails_if_wrong_quantity_tp_cannot_be_cancelled(monkey
     monkeypatch.setattr(bx, "get_contract", lambda s: {
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
     })
-    sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "95.00", "origQty": "1.0"}
-    wrong_qty_tp = {"orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "stopPrice": "101.00", "origQty": "0.5"}
+    sl = {"orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "95.00", "origQty": "1.0"}
+    wrong_qty_tp = {"orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101.00", "origQty": "0.5"}
     monkeypatch.setattr(
         bx, "get_open_protection_directional",
         lambda *a, **k: {"status": "ok", "sl_orders": [sl], "tp_orders": [wrong_qty_tp]},
@@ -2874,9 +2895,9 @@ def test_ensure_protection_cancels_stale_tp_profile_legs(monkeypatch):
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
     })
 
-    sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "95.00", "origQty": "1.0"}
-    tp1 = {"orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "stopPrice": "101.00", "origQty": "1.0"}
-    tp2 = {"orderId": "TP2", "type": "TAKE_PROFIT_MARKET", "stopPrice": "102.00", "origQty": "1.0"}
+    sl = {"orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "95.00", "origQty": "1.0"}
+    tp1 = {"orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101.00", "origQty": "1.0"}
+    tp2 = {"orderId": "TP2", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "102.00", "origQty": "1.0"}
     state = {"tps": [tp1, tp2]}
     cancel_calls = []
 
@@ -4094,6 +4115,69 @@ def test_tracker_partial_tp_plus_break_even_fill_is_realized(monkeypatch, tmp_pa
     assert saved["realized_pnl_pct"] == pytest.approx(0.25)
 
 
+
+def test_partial_market_tp_is_cancelled_and_sl_resized_to_actual_residual(monkeypatch):
+    from event_engine import bingx as bx
+
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda _s: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    protection = {"sl": {
+        "orderId": "SL-OLD", "type": "STOP_MARKET", "side": "SELL",
+        "stopPrice": "95.00", "origQty": "1.000",
+    }}
+    position_reads = []
+    cancel_calls = []
+    order_reads = iter([
+        {"status": "ok", "order_id": "MKT-TP", "order_status": "PARTIALLY_FILLED", "executed_qty": 0.15, "avg_price": 102.0},
+        {"status": "ok", "order_id": "MKT-TP", "order_status": "CANCELED", "executed_qty": 0.15, "avg_price": 102.0},
+    ])
+
+    def get_position(*_a, **_k):
+        position_reads.append(1)
+        return {"status": "found", "positionAmt": "0.850", "avgPrice": "100.0"}
+
+    def get_protection(*_a, **_k):
+        return {"status": "ok", "sl_orders": [protection["sl"]] if protection["sl"] else [], "tp_orders": []}
+
+    def cancel_verified(_symbol, _direction, order):
+        assert order["orderId"] == "SL-OLD"
+        protection["sl"] = None
+        return True, "cancelled_and_verified"
+
+    def fake_post(_symbol, _direction, params, client_order_id, **_kwargs):
+        if params["type"] == "MARKET":
+            return {"code": 0, "data": {"order": {"orderId": "MKT-TP", "clientOrderId": client_order_id}}}
+        assert params["type"] == "STOP_MARKET"
+        protection["sl"] = {
+            "orderId": "SL-NEW", "type": "STOP_MARKET", "side": params["side"],
+            "stopPrice": params["stopPrice"], "origQty": params["quantity"],
+        }
+        return {"code": 0, "data": {"order": {"orderId": "SL-NEW", **params}}}
+
+    monkeypatch.setattr(bx, "get_open_protection_directional", get_protection)
+    monkeypatch.setattr(bx, "_cancel_protection_order_verified", cancel_verified)
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 105.0)
+    monkeypatch.setattr(bx, "get_position_directional", get_position)
+    monkeypatch.setattr(bx, "_post_protection_order_verified", fake_post)
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: next(order_reads))
+    monkeypatch.setattr(bx, "cancel_order", lambda _s, order_id: cancel_calls.append(order_id) or {"code": 0})
+    monkeypatch.setattr(bx.time, "sleep", lambda *_a, **_k: None)
+
+    result = bx.ensure_directional_protection(
+        "TEST", "LONG", 100.0, 1.0, 5.0,
+        [{"leg": "tp1", "pnl_pct": 2.0, "close_fraction": 1.0}],
+        trade_id="TRD_PARTIAL_MARKET_TP",
+    )
+
+    assert cancel_calls == ["MKT-TP"]
+    assert len(position_reads) >= 2  # initial residual read + resize-time fresh read
+    assert result["status"] == "SL_ONLY"
+    assert result["protection_audit"]["post_market_tp_expected_qty"] == pytest.approx(0.85)
+    assert result["sl_result"]["qty"] == pytest.approx(0.85)
+    assert protection["sl"]["origQty"] == "0.850"
+
 def test_tracker_manual_market_close_uses_explicit_execution_price(monkeypatch, tmp_path):
     import event_engine.tracker as tr
 
@@ -5072,7 +5156,7 @@ def test_market_tp_ack_without_fill_is_not_counted_as_protected_tp_leg(monkeypat
     monkeypatch.setattr(bx, "get_contract", lambda _s: {
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
     })
-    sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "1.000"}
+    sl = {"orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "93.00", "origQty": "1.000"}
     monkeypatch.setattr(bx, "get_open_protection_directional", lambda *_a, **_k: {
         "status": "ok", "sl_orders": [sl], "tp_orders": [],
     })
@@ -5086,10 +5170,15 @@ def test_market_tp_ack_without_fill_is_not_counted_as_protected_tp_leg(monkeypat
         return {"code": 0, "data": {"order": {"orderId": order_id, "clientOrderId": client_order_id}}}
 
     monkeypatch.setattr(bx, "_post_protection_order_verified", fake_post)
-    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
-        "status": "ok", "order_id": "MKT-TP1", "order_status": "NEW",
-        "executed_qty": 0.0, "avg_price": 0.0,
-    })
+    order_states = iter([
+        {"status": "ok", "order_id": "MKT-TP1", "order_status": "NEW", "executed_qty": 0.0, "avg_price": 0.0},
+        {"status": "ok", "order_id": "MKT-TP1", "order_status": "CANCELED", "executed_qty": 0.0, "avg_price": 0.0},
+    ])
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: next(order_states))
+    cancel_calls = []
+    monkeypatch.setattr(bx, "cancel_order", lambda _s, oid: cancel_calls.append(oid) or {"code": 0})
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: {"status": "found", "positionAmt": "1.0", "avgPrice": "100.0"})
+    monkeypatch.setattr(bx.time, "sleep", lambda *_a, **_k: None)
 
     result = bx.ensure_directional_protection(
         "TEST", "LONG", 100.0, 1.0, 7.0,
@@ -5102,11 +5191,46 @@ def test_market_tp_ack_without_fill_is_not_counted_as_protected_tp_leg(monkeypat
 
     assert result["status"] == "SL_ONLY"
     assert result["tp_orders"][0]["status"] == "error"
-    assert result["tp_orders"][0]["order_status"] == "NEW"
+    assert result["tp_orders"][0]["order_status"] == "CANCELED"
     assert result["tp_orders"][0]["executed_qty"] == 0.0
+    assert cancel_calls == ["MKT-TP1"]
     assert result["tp_orders"][1]["status"] == "created"
     assert [row["type"] for row in posted] == ["MARKET", "TAKE_PROFIT_MARKET"]
 
+
+
+def test_flat_position_without_full_market_tp_fill_is_not_misattributed(monkeypatch):
+    from event_engine import bingx as bx
+
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda _s: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
+    })
+    sl = {"orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "93.00", "origQty": "1.000"}
+    monkeypatch.setattr(bx, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [sl], "tp_orders": [],
+    })
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 105.0)
+    monkeypatch.setattr(bx, "_post_protection_order_verified", lambda *_a, **_k: {
+        "code": 0, "data": {"order": {"orderId": "MKT-TP", "clientOrderId": "CID-TP"}},
+    })
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_id": "MKT-TP", "order_status": "CANCELED",
+        "executed_qty": 0.0, "avg_price": 0.0,
+    })
+    flat_reads = []
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: flat_reads.append(True) or {"status": "not_found"})
+
+    result = bx.ensure_directional_protection(
+        "TEST", "LONG", 100.0, 1.0, 7.0,
+        [{"leg": "tp1", "pnl_pct": 3.0, "close_fraction": 1.0}],
+        trade_id="TRD_UNATTRIBUTED_FLAT",
+    )
+
+    assert result["status"] == "POSITION_CLOSED_UNATTRIBUTED"
+    assert len(flat_reads) == 2
+    assert result["protection_audit"]["market_tp_executed_qty"] == 0.0
+    assert result["protection_audit"]["audit_reason"] == "POSITION_FLAT_WITHOUT_FULL_MARKET_TP_EXECUTION_EVIDENCE"
 
 def test_filled_market_tp_requires_residual_position_and_sl_quantity_verification(monkeypatch):
     from event_engine import bingx as bx
@@ -5115,7 +5239,7 @@ def test_filled_market_tp_requires_residual_position_and_sl_quantity_verificatio
     monkeypatch.setattr(bx, "get_contract", lambda _s: {
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": 0.001,
     })
-    original_sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93.00", "origQty": "1.000"}
+    original_sl = {"orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "93.00", "origQty": "1.000"}
     protection_state = {"sl": original_sl}
 
     def protection_snapshot(*_a, **_k):
@@ -5145,7 +5269,7 @@ def test_filled_market_tp_requires_residual_position_and_sl_quantity_verificatio
         order = {"orderId": order_id, "clientOrderId": client_order_id, **params}
         if params["type"] == "STOP_MARKET":
             protection_state["sl"] = {
-                "orderId": order_id, "type": "STOP_MARKET",
+                "orderId": order_id, "type": "STOP_MARKET", "side": params["side"],
                 "stopPrice": params["stopPrice"], "origQty": params["quantity"],
             }
         return {"code": 0, "data": {"order": order}}

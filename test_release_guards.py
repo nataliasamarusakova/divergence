@@ -11,11 +11,11 @@ def test_clean_release_executes_divergence_events():
     assert 'DIVERGENCE_SHADOW_ONLY: "false"' in _workflow()
 
 
-def test_v10418_event_policy_keeps_requested_families_enabled_and_shadow_only():
+def test_v1445_scans_all_families_without_legacy_vetoes():
     workflow = _workflow()
     assert 'DISABLED_EVENT_TYPES: ""' in workflow
-    assert 'ENTRY_QUALITY_MODE: "shadow"' in workflow
-    assert 'CRT_BULLISH,CRT_BEARISH,MA_COMPRESSION_BREAKOUT,EMA_PULLBACK_CONTINUATION,LIQUIDITY_SWEEP_RECLAIM,VOLUME_PROFILE_DISTRIBUTION,BREAKER_BLOCK_BEARISH' in workflow
+    assert 'ENTRY_QUALITY_MODE: "off"' in workflow
+    assert 'ENTRY_BLOCKED_EVENT_TYPES: ""' in workflow
     assert 'ENABLE_BREAKOUT_MOMENTUM_ENGINE: "true"' in workflow
     import run_once
     assert not run_once._event_type_is_disabled("CRT_BEARISH")
@@ -29,8 +29,8 @@ def test_v10418_event_policy_keeps_requested_families_enabled_and_shadow_only():
 def test_clean_release_has_pre_order_drift_retry_budget():
     assert 'MAX_PRE_ORDER_DRIFT_REJECTIONS: "3"' in _workflow()
     assert 'MAX_CROSS_EXCHANGE_DRIFT_REJECTIONS: "3"' in _workflow()
-    assert 'ENTRY_QUALITY_GATE_ENABLED: "true"' in _workflow()
-    assert 'ENTRY_QUALITY_MODE: "shadow"' in _workflow()
+    assert 'ENTRY_QUALITY_GATE_ENABLED: "false"' in _workflow()
+    assert 'ENTRY_QUALITY_MODE: "off"' in _workflow()
     assert 'BINGX_MARGIN_USDT: "2"' in _workflow()
     assert 'REQUIRE_MULTI_TP: "true"' in _workflow()
     assert 'REJECT_SINGLE_TP: "true"' in _workflow()
@@ -150,8 +150,8 @@ def test_trend_decision_timestamp_falls_back_when_15m_trigger_is_not_required():
 def test_release_uses_fixed_seven_percent_stop():
     workflow = _workflow()
     assert 'FIXED_STOP_LOSS_PCT: "7.00"' in workflow
-    assert 'TREND_FILTER_ENABLED: "true"' in workflow
-    assert 'TREND_FILTER_MODE: "shadow"' in workflow
+    assert 'TREND_FILTER_ENABLED: "false"' in workflow
+    assert 'TREND_FILTER_MODE: "off"' in workflow
     assert 'TREND_FILTER_MIN_1H_BARS: "400"' in workflow
     assert 'TREND_FILTER_MIN_4H_BARS: "400"' in workflow
     assert 'TREND_FILTER_REQUIRE_PERSISTENCE: "false"' in workflow
@@ -396,7 +396,7 @@ def test_vst_forward_release_enables_explicit_caps_and_4h_mismatch_guard():
     assert 'MAX_ACTIVE_LONGS: "31"' in workflow
     assert 'MAX_ACTIVE_SHORTS: "31"' in workflow
     assert 'SYMBOL_ENTRY_COOLDOWN_MIN: "720"' in workflow
-    assert 'TREND_FILTER_MODE: "shadow"' in workflow
+    assert 'TREND_FILTER_MODE: "off"' in workflow
     assert 'TREND_FILTER_4H_MISMATCH_BLOCK: "true"' in workflow
     assert 'ENABLE_VOLUME_PROFILE_DIVERGENCE_ENGINE: "false"' in workflow
     assert 'MIN_VOLUME_24H: "20000000"' in workflow

@@ -53,21 +53,12 @@ def test_all_previously_disabled_pattern_families_are_enabled_in_current_release
         assert env.get(flag, "false").lower() == "true", f"Requested signal family is disabled: {flag}"
 
 
-def test_pattern_shadow_flags_do_not_hard_block_events():
+def test_legacy_shadow_vetoes_are_off():
     env = _env()
-    assert env.get("ENTRY_QUALITY_MODE") == "shadow"
-    assert env.get("ENTRY_WEAK_ENGINE_BLOCK_ENABLED", "false").lower() == "true"
-    assert env.get("DISABLED_EVENT_TYPES") == ""
-    shadow_flags = set(filter(None, (x.strip() for x in env.get("ENTRY_BLOCKED_EVENT_TYPES", "").split(","))))
-    assert shadow_flags == {
-        "CRT_BULLISH",
-        "CRT_BEARISH",
-        "MA_COMPRESSION_BREAKOUT",
-        "EMA_PULLBACK_CONTINUATION",
-        "LIQUIDITY_SWEEP_RECLAIM",
-        "VOLUME_PROFILE_DISTRIBUTION",
-        "BREAKER_BLOCK_BEARISH",
-    }
+    assert env["ENTRY_QUALITY_MODE"] == "off"
+    assert env["ENTRY_QUALITY_GATE_ENABLED"] == "false"
+    assert env["ENTRY_WEAK_ENGINE_BLOCK_ENABLED"] == "false"
+    assert env["DISABLED_EVENT_TYPES"] == env["ENTRY_BLOCKED_EVENT_TYPES"] == ""
 
 
 def test_breaker_bullish_and_breakout_momentum_are_not_hard_denied():

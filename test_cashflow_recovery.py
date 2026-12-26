@@ -410,6 +410,78 @@ def test_stop_fill_rows_without_trade_identity_are_rejected(monkeypatch):
     assert tracker._get_filled_sl_from_trade("BTC", trade) == (None, None)
 
 
+
+def test_incremental_tp_vwap_uses_only_fills_after_previous_cumulative_quantity():
+    from event_engine.tracker import _incremental_vwap_from_actual_fill_rows
+
+    rows = [
+        {"order_id": "TP-1", "trade_id": "F-1", "positionSide": "LONG", "side": "SELL", "price": "100", "qty": "0.1", "time": 1_700_000_000_000},
+        {"order_id": "TP-1", "trade_id": "F-2", "positionSide": "LONG", "side": "SELL", "price": "120", "qty": "0.1", "time": 1_700_000_001_000},
+    ]
+    incremental_vwap, cumulative_notional = _incremental_vwap_from_actual_fill_rows(
+        rows, "TP-1", "LONG", 1_699_999_000_000, 1_700_001_000_000, 0.1, 0.2,
+    )
+    assert incremental_vwap == pytest.approx(120.0)
+    assert cumulative_notional == pytest.approx(22.0)
+
+
+def test_tracker_prices_new_partial_tp_delta_from_incremental_fill_vwap(monkeypatch):
+    import copy
+    import time
+    import event_engine.tracker as tr
+
+    now_ms = int(time.time() * 1000)
+    active = {
+        "EVT-DELTA": {
+            "trade_id": "TR-DELTA", "event_id": "EVT-DELTA", "symbol": "TEST",
+            "direction": "LONG", "entry_price": 100.0, "initial_qty": 1.0,
+            "remaining_qty": 0.9, "entry_ts": now_ms - 60_000,
+            "tp_orders": [{"leg": "tp1", "order_id": "TP-DELTA", "qty": 0.5}],
+            "sl_order": {}, "sl_order_history": [], "hit_legs": [],
+            "tp_filled_qty": {"tp1": 0.1}, "tp_filled_qty_by_order": {"TP-DELTA": 0.1},
+            "tp_fill_ledger_schema_version": 1,
+            "realized_pnl_qty": 0.1, "realized_pnl_weighted_sum": 0.0,
+            "be_activated": False, "be_required": False, "closed": False,
+            "planned_risk_pct": 1.0, "planned_weighted_rr": 1.0,
+            "effective_weighted_rr": 1.0, "effective_tp_levels": [], "tp_mode": "two_tp",
+        }
+    }
+    saved = {}
+    monkeypatch.setattr(tr, "_recover_data_error_trade_closes", lambda **_k: None)
+    monkeypatch.setattr(tr, "_recover_trade_cashflows", lambda **_k: 0)
+    monkeypatch.setattr(tr, "_retry_pending_notifications", lambda: None)
+    monkeypatch.setattr(tr, "resolve_entry_order_pending", lambda: None)
+    monkeypatch.setattr(tr, "_load_active_trades", lambda: active)
+    monkeypatch.setattr(tr, "_save_active_trades", lambda value: saved.update(copy.deepcopy(value)))
+    monkeypatch.setattr(tr, "get_contract", lambda _s: {"quantityPrecision": 3})
+    monkeypatch.setattr(tr, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": "0.8", "avgPrice": "100.0",
+    })
+    monkeypatch.setattr(tr, "get_live_price", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "fetch_klines", lambda *_a, **_k: [{
+        "open_time": now_ms - 60_000, "close_time": now_ms,
+        "open": 100.0, "high": 120.0, "low": 99.0, "close": 110.0,
+    }])
+    monkeypatch.setattr(tr, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_status": "PARTIALLY_FILLED", "executed_qty": 0.2,
+        "avg_price": 110.0, "orig_qty": 0.5, "raw_order": {"orderId": "TP-DELTA"},
+    })
+    monkeypatch.setattr(tr, "get_fill_history", lambda *_a, **_k: {
+        "status": "ok", "has_more": False, "fills": [
+            {"order_id": "TP-DELTA", "trade_id": "F-1", "positionSide": "LONG", "side": "SELL", "price": 100.0, "qty": 0.1, "time": now_ms - 2_000},
+            {"order_id": "TP-DELTA", "trade_id": "F-2", "positionSide": "LONG", "side": "SELL", "price": 120.0, "qty": 0.1, "time": now_ms - 1_000},
+        ],
+    })
+
+    tr.update_active_trades()
+    saved_trade = saved["EVT-DELTA"]
+    assert saved_trade["remaining_qty"] == pytest.approx(0.8)
+    assert saved_trade["realized_pnl_qty"] == pytest.approx(0.2)
+    assert saved_trade["realized_pnl_weighted_sum"] == pytest.approx(2.0)
+    assert saved_trade["last_tp_exec_price"] == pytest.approx(120.0)
+    assert saved_trade["last_tp_exec_price_source"] == "FILL_HISTORY_INCREMENTAL_VWAP"
+    assert saved_trade["tp_filled_notional_by_order"]["TP-DELTA"] == pytest.approx(22.0)
+
 def test_partial_stop_with_actual_fills_is_not_accepted_as_full_exit(monkeypatch):
     from event_engine import tracker
 

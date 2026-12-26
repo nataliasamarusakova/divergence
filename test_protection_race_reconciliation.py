@@ -63,7 +63,7 @@ def test_fresh_protection_audit_accepts_exchange_resized_sl(monkeypatch):
         "avgPrice": "0.00429", "entryPrice": "0.00429",
     }
     sl = {
-        "orderId": "SL-1", "type": "STOP_MARKET", "stopPrice": "0.00459",
+        "orderId": "SL-1", "type": "STOP_MARKET", "side": "BUY", "stopPrice": "0.00459",
         "origQty": "1261", "symbol": "PUMP-USDT", "positionSide": "SHORT",
     }
     monkeypatch.setattr(ro, "get_position_directional", lambda *a, **k: dict(position))
@@ -172,13 +172,13 @@ def test_emergency_close_is_skipped_when_tp_fills_during_repair_and_sl_is_resize
         },
     }
     tp2 = {
-        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET",
+        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET", "side": "SELL",
         "orderId": "TP2", "stopPrice": "102", "origQty": "75",
     }
 
     def live_sl():
         return {
-            "symbol": "RACE-USDT", "positionSide": "LONG", "type": "STOP_MARKET",
+            "symbol": "RACE-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "side": "SELL",
             "orderId": "SL-1", "stopPrice": "93", "origQty": str(state["qty"]),
         }
 
@@ -268,7 +268,7 @@ def test_emergency_close_final_guard_skips_market_when_fresh_sl_is_valid(monkeyp
     protection = {
         "status": "ok",
         "sl_orders": [{
-            "orderId": "SL-1", "type": "STOP_MARKET", "stopPrice": "93",
+            "orderId": "SL-1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "93",
             "origQty": "1.0", "positionSide": "LONG",
         }],
         "tp_orders": [],
@@ -402,7 +402,7 @@ def test_failed_tp_cleanup_still_persists_all_returned_order_ids(monkeypatch):
         "orderId": "OLD-TP1", "clientOrderId": "EVTTP1ABC", "stopPrice": "103.85", "origQty": "30",
     }
     tp2 = {
-        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET",
+        "symbol": "RACE-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET", "side": "SELL",
         "orderId": "TP2", "clientOrderId": "EVTTP2ABC", "stopPrice": "109.45", "origQty": "70",
     }
     new_tp1 = {
@@ -479,3 +479,134 @@ def test_failed_tp_cleanup_still_persists_all_returned_order_ids(monkeypatch):
     tracked_ids = {row["order_id"] for row in persisted[0]["tp_orders"]}
     assert tracked_ids == {"OLD-TP1", "TP2", "NEW-TP1"}
     assert any(row.get("record_type") == "PROTECTION_REPAIR_TP_TRACKING_PERSISTED" for row in actions)
+
+
+def test_residual_sl_resize_failure_after_old_cancel_uses_guarded_emergency_close(monkeypatch):
+    from event_engine import bingx as bx
+
+    old_sl = {
+        "orderId": "SL-OLD", "type": "STOP_MARKET", "side": "SELL",
+        "positionSide": "LONG", "stopPrice": "95.00", "origQty": "1.000",
+    }
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _symbol: "TEST-USDT")
+    monkeypatch.setattr(bx, "_cancel_protection_order_verified", lambda *_a, **_k: (True, "cancelled_and_verified"))
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: (_ for _ in ()).throw(TimeoutError("position read timeout")))
+    calls = {}
+
+    def fake_emergency_close(*args, **kwargs):
+        calls["args"] = args
+        calls["kwargs"] = kwargs
+        return {"status": "unknown", "error": "position state unavailable"}
+
+    monkeypatch.setattr(bx, "emergency_close_position", fake_emergency_close)
+    replacement, audit = bx._replace_sl_for_residual_position(
+        symbol="TEST", direction="LONG",
+        existing_protection={"status": "ok", "sl_orders": [old_sl], "tp_orders": []},
+        avg_price=100.0, desired_sl_price=95.0, expected_qty=0.85,
+        precision=3, price_precision=2, trade_id=None,
+    )
+
+    assert replacement is None
+    assert audit["audit_reason"] == "SL_RESIZE_POSITION_LOOKUP_FAILED"
+    assert audit["emergency_close"]["status"] == "unknown"
+    assert audit["escalation_required"] is True
+    assert calls["kwargs"]["require_live_position"] is True
+    assert calls["kwargs"]["require_unprotected_position"] is True
+    assert calls["kwargs"]["expected_sl_price"] == 95.0
+    assert calls["kwargs"]["reason_token"] == "SLRESIZEFAIL:TEST-USDT:SL-OLD"
+
+
+def test_residual_sl_resize_guard_confirming_protection_keeps_sl_valid(monkeypatch):
+    """A failed resize is not a protection failure when the guarded recheck proves the exact residual SL exists."""
+    from event_engine import bingx as bx
+
+    sl = {
+        "orderId": "SL-1", "type": "STOP_MARKET", "side": "SELL",
+        "positionSide": "LONG", "stopPrice": "93.00", "origQty": "1.000",
+    }
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _symbol: "RACE-USDT")
+    monkeypatch.setattr(bx, "get_contract", lambda _symbol: {
+        "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": "0.001",
+    })
+    monkeypatch.setattr(bx, "get_open_protection_directional", lambda *_a, **_k: {
+        "status": "ok", "sl_orders": [sl], "tp_orders": [],
+    })
+    audit_results = iter([
+        (True, {"audit_reason": "OK"}),
+        (False, {"audit_reason": "SL_QTY_MISMATCH"}),
+    ])
+    monkeypatch.setattr(bx, "_audit_exact_single_sl", lambda *a, **k: next(audit_results))
+    monkeypatch.setattr(bx, "_normalize_tp_levels", lambda _levels: [
+        {"leg": "tp1", "pnl_pct": 1.0, "close_fraction": 0.25},
+        {"leg": "tp2", "pnl_pct": 3.0, "close_fraction": 0.75},
+    ])
+    monkeypatch.setattr(bx, "_select_supported_tp_levels", lambda levels, **_k: levels)
+    monkeypatch.setattr(bx, "_allocate_tp_quantities", lambda **_k: [0.25, 0.75])
+    monkeypatch.setattr(bx, "_current_close_price", lambda _s: 102.0)
+
+    def fake_post(_symbol, _direction, params, _client_id, **_kwargs):
+        if params["type"] == "MARKET":
+            return {"code": 0, "data": {"order": {"orderId": "MKT-1"}}}
+        return {"code": 0, "data": {"order": {"orderId": "TP-2"}}}
+
+    monkeypatch.setattr(bx, "_post_protection_order_verified", fake_post)
+    monkeypatch.setattr(bx, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_status": "FILLED", "executed_qty": 0.25,
+        "avg_price": 102.0,
+    })
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": "0.75", "avgPrice": "100.0",
+    })
+    monkeypatch.setattr(bx, "_replace_sl_for_residual_position", lambda **_kwargs: (None, {
+        "audit_reason": "SL_RESIZE_POST_FAILED",
+        "emergency_close": {
+            "status": "protected", "remaining_qty": 0.75,
+            "close_order_submitted": False,
+            "verification": "fresh_position_and_open_orders_confirm_valid_sl",
+        },
+    }))
+
+    result = bx.ensure_directional_protection(
+        symbol="RACE-USDT", direction="LONG", avg_price=100.0, qty=1.0,
+        stop_loss_pct=7.0,
+        tp_levels=[{"leg": "tp1"}, {"leg": "tp2"}], trade_id="TRADE1",
+    )
+
+    assert result["status"] == "PROTECTED"
+    assert result["sl_result"]["status"] == "verified_after_resize_reconciliation"
+    assert result["emergency_close"]["status"] == "protected"
+    assert result["rolled_back"] is False
+    assert result["protection_audit"]["emergency_close"]["close_order_submitted"] is False
+
+
+def test_residual_sl_resize_failure_with_fresh_valid_sl_is_not_escalated(monkeypatch):
+    from event_engine import bingx as bx
+
+    old_sl = {
+        "orderId": "SL-OLD", "type": "STOP_MARKET", "side": "SELL",
+        "positionSide": "LONG", "stopPrice": "95.00", "origQty": "1.000",
+    }
+    monkeypatch.setattr(bx, "to_bx_symbol", lambda _symbol: "RACE-USDT")
+    monkeypatch.setattr(bx, "_cancel_protection_order_verified", lambda *_a, **_k: (True, "cancelled_and_verified"))
+    monkeypatch.setattr(bx, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": "0.75", "avgPrice": "100.0",
+    })
+    monkeypatch.setattr(bx, "_post_protection_order_verified", lambda *_a, **_k: {
+        "code": -1, "msg": "replacement rejected",
+    })
+    monkeypatch.setattr(bx, "emergency_close_position", lambda *_a, **_k: {
+        "status": "protected", "remaining_qty": 0.75,
+        "close_order_submitted": False,
+        "verification": "fresh_position_and_open_orders_confirm_valid_sl",
+    })
+
+    replacement, audit = bx._replace_sl_for_residual_position(
+        symbol="RACE-USDT", direction="LONG",
+        existing_protection={"status": "ok", "sl_orders": [old_sl], "tp_orders": []},
+        avg_price=100.0, desired_sl_price=95.0, expected_qty=0.75,
+        precision=3, price_precision=2, trade_id="TRADE1",
+    )
+
+    assert replacement is None
+    assert audit["emergency_close"]["status"] == "protected"
+    assert audit["escalation_required"] is False

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, List, Tuple
 
 from event_engine.version import APP_VERSION
+from event_engine.admission import evaluate_entry, finite_number
 from event_engine.paths import DATA_DIR
 
 import pandas as pd
@@ -301,9 +302,7 @@ MAX_SQUEEZE_ENTRY_DRIFT_PCT = float(os.environ.get("MAX_SQUEEZE_ENTRY_DRIFT_PCT"
 MIN_SCORE = float(os.environ.get("MIN_SETUP_SCORE", "60"))
 MIN_SHORT_SCORE = float(os.environ.get("MIN_SHORT_SETUP_SCORE", "70"))
 
-# Trend Filter v1 is intentionally shadow-only in the current release. It is an
-# independent candidate-level diagnostic and never changes event detectors, zones,
-# trigger construction, execution, or accounting while mode=shadow.
+# Full trend classification is optional. The independent 4H guard remains available.
 TREND_FILTER_ENABLED = os.environ.get("TREND_FILTER_ENABLED", "false").lower() == "true"
 TREND_FILTER_MODE = os.environ.get("TREND_FILTER_MODE", "off").strip().lower()
 TREND_FILTER_4H_MISMATCH_BLOCK = os.environ.get("TREND_FILTER_4H_MISMATCH_BLOCK", "false").strip().lower() == "true"
@@ -321,9 +320,9 @@ TREND_FILTER_REQUIRE_PERSISTENCE = os.environ.get("TREND_FILTER_REQUIRE_PERSISTE
 # It can be rolled back via environment variables without changing event detectors
 # or the research portfolio-cap policy.
 ENTRY_QUALITY_GATE_ENABLED = os.environ.get("ENTRY_QUALITY_GATE_ENABLED", "false").lower() == "true"
-ENTRY_QUALITY_MODE = os.environ.get("ENTRY_QUALITY_MODE", "shadow").strip().lower()
+ENTRY_QUALITY_MODE = os.environ.get("ENTRY_QUALITY_MODE", "off").strip().lower()
 if ENTRY_QUALITY_MODE not in {"off", "shadow", "enforce"}:
-    ENTRY_QUALITY_MODE = "shadow"
+    ENTRY_QUALITY_MODE = "off"
 ENTRY_WEAK_ENGINE_BLOCK_ENABLED = os.environ.get("ENTRY_WEAK_ENGINE_BLOCK_ENABLED", "false").lower() == "true"
 # Explicit hard denylist, separate from the experimental/shadow Entry Quality gate.
 # V10.4.5 preserves the research-window event policy and hardens protection failure handling.
@@ -395,15 +394,14 @@ if AJAY_SR_ROOM_MODE not in {"off", "shadow", "enforce"}:
     AJAY_SR_ROOM_MODE = "shadow"
 AJAY_SR_REQUIRE_DATA = os.environ.get("AJAY_SR_REQUIRE_DATA", "false").lower() == "true"
 
-# Sandbox execution defaults to research-unlimited for backward compatibility,
-# but an explicit RESEARCH_UNLIMITED_ENTRIES=false opts into guarded VST collection.
+# v14.45 uses bounded VST execution by default.
 _EXECUTION_MODE_HINT = os.environ.get("EXECUTION_MODE", os.environ.get("BINGX_ENV", "vst")).strip().lower()
 _RESEARCH_UNLIMITED_ENTRY_MODES = {"vst", "test", "demo", "simulated"}
 # Explicit operator policy wins over the sandbox default. When unlimited mode is
 # selected, the downstream normalization below still guarantees that caps stay off.
 RESEARCH_UNLIMITED_ENTRIES = os.environ.get(
     "RESEARCH_UNLIMITED_ENTRIES",
-    "true" if _EXECUTION_MODE_HINT in _RESEARCH_UNLIMITED_ENTRY_MODES else "false",
+    "false",
 ).strip().lower() == "true"
 PORTFOLIO_CAP_ENABLED = os.environ.get(
     "PORTFOLIO_CAP_ENABLED",
@@ -775,6 +773,7 @@ def _record_candidate_decision(
     """Write one append-only candidate decision; telemetry failures never gate trading."""
     payload = {
         "record_type": "CANDIDATE_FILTER_DECISION",
+        "app_version": APP_VERSION,
         "candidate_id": candidate_id,
         "event_id": event_id,
         "symbol": symbol,
@@ -797,11 +796,7 @@ def _entry_context(row: Any, ev: dict, btc_regime: dict[str, Any]) -> dict[str, 
     """Freeze every regime input that the filters used but never journaled."""
     fact = ev.get("event_fact") if isinstance(ev.get("event_fact"), dict) else {}
     def _num(name):
-        try:
-            value = getattr(row, name, None)
-            return float(value) if value is not None else None
-        except (TypeError, ValueError):
-            return None
+        return finite_number(getattr(row, name, None))
     return {
         **btc_regime,
         "fr_oiw": _num("fr_oiw"),
@@ -2960,7 +2955,7 @@ def emit_event(ev: dict) -> bool:
 
 
 def record_trade(obj: dict) -> None:
-    append_jsonl(TRADES, obj)
+    append_jsonl(TRADES, {"app_version": APP_VERSION, **obj})
 
 
 def _build_reconciled_setup(
@@ -3654,7 +3649,7 @@ def install_protection(
     except (TypeError, ValueError):
         return {"status": "PROTECTION_INVALID_POSITION", "error": "invalid position values"}
 
-    if avg_price <= 0 or qty <= 0:
+    if not math.isfinite(avg_price) or not math.isfinite(qty) or avg_price <= 0 or qty <= 0:
         return {"status": "PROTECTION_INVALID_POSITION", "error": f"invalid avgPrice={avg_price} or qty={qty}"}
 
     try:
@@ -5572,6 +5567,13 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             "order_id": None, "position": {},
             "error": _ENTRY_EXECUTION_SAFETY_LATCH_REASON,
         }
+    # Recheck the frozen features at the execution boundary, before any exchange call.
+    if EXECUTION_ENABLED:
+        admission = evaluate_entry(direction, setup)
+        if not admission["allowed"]:
+            return {"status": "ENTRY_POLICY_REJECTED", "order_id": None,
+                    "mode": EXECUTION_MODE, "position": {}, "admission": admission,
+                    "error": admission["reason"]}
     pending_cleanup_id = _pending_protection_cleanup_for(symbol, direction)
     if pending_cleanup_id:
         reason = f"protection cleanup is pending for {symbol} {direction} ({pending_cleanup_id})"
@@ -6141,9 +6143,10 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
 
     def _rollback_unprotected_entry(status: str, *, position: dict | None = None, error: str | None = None) -> dict:
         """Fail-safe: after an accepted market entry, never abandon an unknown/unprotected position."""
+        global _ENTRY_EXECUTION_SAFETY_LATCH_REASON
         rollback = emergency_close_position(
             symbol, direction,
-            qty=_safe_float((position or {}).get("positionAmt"), 0.0) if isinstance(position, dict) else None,
+            qty=finite_number(position.get("positionAmt")) if isinstance(position, dict) else None,
             reason_token=f"ENTRYFAIL:{trade_id}:{status}",
             require_live_position=True,
         )
@@ -6216,7 +6219,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         return _rollback_unprotected_entry(
             "POSITION_NOT_CONFIRMED",
             position=position if isinstance(position, dict) else {},
-            error=str((position or {}).get("error") or (position or {}).get("status") or "position not confirmed"),
+            error=str((position.get("error") or position.get("status")) if isinstance(position, dict) else "position not confirmed"),
         )
 
     try:
@@ -6226,7 +6229,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         actual_qty = 0.0
         actual_avg_price = 0.0
 
-    if actual_qty <= 0 or actual_avg_price <= 0:
+    if not math.isfinite(actual_qty) or not math.isfinite(actual_avg_price) or actual_qty <= 0 or actual_avg_price <= 0:
         return _rollback_unprotected_entry(
             "POSITION_INVALID",
             position=position,
@@ -6378,6 +6381,38 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         setup_for_fill["effective_weighted_rr"] = protection["effective_weighted_rr"]
 
     protection_status = str(protection.get("status", "")).upper()
+    if protection_status == "POSITION_CLOSED_UNATTRIBUTED":
+        # The position is flat on two reads, but the immediate TP order fills do
+        # not explain the full reduction. Preserve the close as unattributed and
+        # let tracker reconciliation resolve it; never issue another MARKET close.
+        record_action({
+            "record_type": "POST_FILL_POSITION_CLOSED_UNATTRIBUTED",
+            "event_id": event_id,
+            "symbol": to_bx_symbol(symbol),
+            "direction": direction,
+            "entry_qty": actual_qty,
+            "tp_orders": protection.get("tp_orders", []),
+            "protection_audit": protection.get("protection_audit"),
+            "emergency_close_attempted": False,
+            "ts": int(time.time() * 1000),
+        })
+        return {
+            "status": "opened_protection_check_required",
+            "mode": EXECUTION_MODE,
+            "order_id": order_id,
+            "open_result": opened,
+            "position": {**position, "positionAmt": actual_qty, "avgPrice": actual_avg_price},
+            "protection": protection,
+            "sl_pct": sl_pct,
+            "tp_levels": tp_levels,
+            "execution_quality": execution_quality,
+            "setup_used_for_protection": setup_for_fill,
+            "fill_ts_ms": fill_ts_ms,
+            "notional_usdt": actual_avg_price * actual_qty,
+            "leverage": opened.get("leverage"),
+            "planned_risk_usdt": (actual_avg_price * actual_qty) * planned_risk_pct / 100.0,
+        }
+
     if protection_status == "CLOSED_BY_IMMEDIATE_TP":
         # The exchange confirmed the position is flat on two independent reads.
         # Keep the original fill quantity and executed TP identities in the
@@ -6423,12 +6458,20 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             and (rr_floor <= 0 or effective_rr + 0.01 >= rr_floor)
         )
         if not two_tp_valid:
-            if protection.get("rolled_back") and isinstance(protection.get("emergency_close"), dict):
+            if isinstance(protection.get("emergency_close"), dict) and str(
+                protection["emergency_close"].get("status", "")
+            ).lower() != "protected":
+                # A prior resize-recovery attempt may already have submitted a
+                # MARKET close or may have an unresolved exchange outcome. Reuse
+                # that exact result; never issue a second close with a new
+                # clientOrderId while the first outcome is not terminally known.
                 rollback = protection["emergency_close"]
             else:
                 # ensure_directional_protection installs/verifies the full-size
-                # SL before TP placement. If the two-leg post-fill invariant
+                # SL before TP placement. If the strict two-leg post-fill invariant
                 # fails, flatten the confirmed fill rather than downgrade to 1 TP.
+                # A prior "protected" result means no close was submitted, so this
+                # is a distinct policy rollback for the failed two-TP invariant.
                 rollback = emergency_close_position(
                     symbol, direction, actual_qty,
                     reason_token=f"TWO TP POSTFILL:{trade_id}", require_live_position=True,
@@ -6563,12 +6606,36 @@ def _trend_filter_enforce_reject(snapshot: dict[str, Any] | None, mode: str) -> 
     return str(mode or "off").lower() == "enforce" and (not isinstance(snapshot, dict) or snapshot.get("trend_decision") != "ALIGNED")
 
 
+def _guard_4h_snapshot(symbol, direction, event_type, decision_ts, scan_cache, cache):
+    """Use only the causal 4H classification. Full 1H/BTC veto and shadow are off."""
+    try:
+        if symbol not in cache:
+            bars = scan_cache.get((symbol, "4h"))
+            if bars is None:
+                bars = _fetch_market_klines_scan(symbol, "4h", int(os.environ.get("KLINE_LIMIT_4H", "400")))
+            cache[symbol] = pd.DataFrame(bars)
+        cache[symbol], _ = _ensure_trend_history(
+            symbol=symbol, timeframe="4h", frame=cache[symbol],
+            decision_ts=decision_ts, min_bars=TREND_FILTER_MIN_4H_BARS)
+        result = evaluate_trend_filter(
+            symbol=symbol, direction=direction, event_type=event_type,
+            df_1h=pd.DataFrame(), df_4h=cache[symbol], btc_1h_df=pd.DataFrame(),
+            decision_ts_ms=decision_ts, min_bars_4h=TREND_FILTER_MIN_4H_BARS,
+            persistence_lookback_4h=TREND_FILTER_PERSISTENCE_LOOKBACK_4H,
+            slope_lookback_4h=TREND_FILTER_SLOPE_LOOKBACK_4H, mode="off")
+        return {"mode": "4h_guard", "decision_ts": decision_ts,
+                **{k: v for k, v in result.items() if k.startswith("trend_4h")}}
+    except Exception as exc:
+        log.warning("[4H_GUARD] %s unavailable: %s", symbol, exc)
+        return {"mode": "4h_guard", "trend_4h": "UNKNOWN", "decision_ts": decision_ts}
+
+
 def _trend_4h_mismatch_block_reason(direction: str, snapshot: dict[str, Any] | None) -> str | None:
     """Narrow 4H guard: mismatch and unknown fail closed; transition remains allowed."""
     if not isinstance(snapshot, dict):
         return "TREND_4H_UNKNOWN"
     trend_4h = str(snapshot.get("trend_4h") or "UNKNOWN").upper()
-    if trend_4h == "UNKNOWN":
+    if trend_4h not in {"BULL", "BEAR", "TRANSITION"}:
         return "TREND_4H_UNKNOWN"
     expected = "BULL" if str(direction).upper() == "LONG" else "BEAR"
     if trend_4h in {"BULL", "BEAR"} and trend_4h != expected:
@@ -7553,6 +7620,11 @@ def main() -> None:
                         # do not terminalize the parent event because the trend can change.
                         log.info("[TREND_FILTER] %s %s rejected for current evaluation: %s", direction, symbol, reason or "trend_not_aligned")
                         continue
+            elif TREND_FILTER_4H_MISMATCH_BLOCK:
+                trend_snapshot = _guard_4h_snapshot(
+                    symbol, direction, event_type, _trend_decision_timestamp(trigger_diag, detected_at, now_ms),
+                    scan_klines_cache, trend_4h_cache,
+                )
             else:
                 trend_snapshot = None
 
@@ -7568,7 +7640,7 @@ def main() -> None:
             # Optional B4/B5 directional protections are hard gates when enabled,
             # independent of ENTRY_QUALITY_MODE="shadow". The current research policy
             # keeps the LONG crowding/OI/funding gate and LONG BTC-regime veto off;
-            # the global trend filter itself remains shadow-only.
+            # the global trend filter is disabled in v14.45.
             if direction == "LONG" and LONG_LS_GATE_ENABLED:
                 long_risk_reasons = _long_market_risk_gate_reasons(r)
                 if long_risk_reasons:
@@ -7792,6 +7864,20 @@ def main() -> None:
             if isinstance(trend_snapshot, dict):
                 setup["trend_filter"] = trend_snapshot
             setup["entry_context"] = _entry_context(r, ev, btc_regime_snapshot)
+            admission = evaluate_entry(direction, setup)
+            setup["admission"] = admission
+            counts = stats.setdefault("admission_counts", {})
+            counts[admission["reason"]] = counts.get(admission["reason"], 0) + 1
+            if not admission["allowed"]:
+                stats["rejected_admission"] = stats.get("rejected_admission", 0) + 1
+                reject_candidate("SHORT_REVERSAL_C1_OR_C6", admission["reason"], admission=admission)
+                continue
+            _record_candidate_decision(
+                candidate_id=candidate_id, event_id=event_id, symbol=symbol, direction=direction,
+                event_type=event_type, timeframe=tf, stage="SHORT_REVERSAL_C1_OR_C6",
+                decision="PASSED", reason=admission["reason"], evaluation_ts=int(time.time()*1000),
+                admission=admission,
+            )
             setup["trigger_ok"] = True
             _record_candidate_decision(
                 candidate_id=candidate_id, event_id=event_id, symbol=symbol, direction=direction,
@@ -8509,14 +8595,7 @@ def main() -> None:
         log.info("[TF_STATS] %s %s", tf_name.upper(), " ".join(f"{k}={v}" for k, v in tf_rec.items()))
 
     log.info("[SUMMARY] [SCAN_ERRORS_BY_STAGE] %s", stats.get("scan_errors_by_stage", {}))
-    log.info(
-        "[TREND_SHADOW_SUMMARY] candidates=%d aligned=%d rejected=%d unknown=%d persistent=%d",
-        int(stats.get("trend_shadow_candidates", 0)),
-        int(stats.get("trend_shadow_aligned", 0)),
-        int(stats.get("trend_shadow_rejected", 0)),
-        int(stats.get("trend_shadow_unknown", 0)),
-        int(stats.get("trend_shadow_persistent", 0)),
-    )
+    log.info("[ADMISSION] SHORT_REVERSAL_C1_OR_C6 evaluations=%s", stats.get("admission_counts", {}))
 
     summary_str = " ".join(f"{k}={v}" for k, v in stats.items())
     log.info("[SUMMARY] [FORENSIC_SUMMARY] %s", summary_str)

@@ -277,7 +277,7 @@ def test_recovery_preserves_unparseable_forensic_rows(tmp_path, monkeypatch):
 def test_exact_sl_audit_rejects_duplicates_wrong_qty_and_unknown_query():
     from event_engine.bingx import _audit_exact_single_sl
 
-    good = {"orderId": "SL-1", "type": "STOP_MARKET", "stopPrice": 95.0, "origQty": 2.0}
+    good = {"orderId": "SL-1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": 95.0, "origQty": 2.0}
     passed, audit = _audit_exact_single_sl(
         {"status": "ok", "sl_orders": [good]}, direction="LONG", avg_price=100.0,
         expected_price=95.0, expected_qty=2.0,

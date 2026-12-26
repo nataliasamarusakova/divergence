@@ -136,11 +136,11 @@ def test_orphan_live_sl_is_passed_to_repair_instead_of_default_7pct(monkeypatch,
     import run_once as ro
 
     position = {"symbol": "TEST-USDT", "positionSide": "LONG", "positionAmt": "1.0", "avgPrice": "100.0", "entryPrice": "100.0"}
-    sl = {"orderId": "SL-ORPHAN", "type": "STOP_MARKET", "stopPrice": str(live_sl_price), "origQty": str(live_sl_qty), "symbol": "TEST-USDT", "positionSide": "LONG"}
+    sl = {"orderId": "SL-ORPHAN", "type": "STOP_MARKET", "side": "SELL", "stopPrice": str(live_sl_price), "origQty": str(live_sl_qty), "symbol": "TEST-USDT", "positionSide": "LONG"}
     repaired_sl = {**sl, "origQty": "1.0"}
     repaired_tps = [
-        {"orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "stopPrice": "101", "origQty": "0.3", "symbol": "TEST-USDT", "positionSide": "LONG"},
-        {"orderId": "TP2", "type": "TAKE_PROFIT_MARKET", "stopPrice": "102", "origQty": "0.7", "symbol": "TEST-USDT", "positionSide": "LONG"},
+        {"orderId": "TP1", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101", "origQty": "0.3", "symbol": "TEST-USDT", "positionSide": "LONG"},
+        {"orderId": "TP2", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "102", "origQty": "0.7", "symbol": "TEST-USDT", "positionSide": "LONG"},
     ]
     open_order_reads = iter([
         {"status": "ok", "sl_orders": [sl], "tp_orders": []},

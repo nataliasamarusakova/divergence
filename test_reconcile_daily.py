@@ -846,6 +846,29 @@ def test_pending_exit_fill_evidence_does_not_start_request_below_transport_minim
     assert queried == []
 
 
+
+def test_pending_exit_fill_evidence_accepts_rest_partiallyfilled_status(monkeypatch):
+    active = {
+        "EVT-REST": {
+            "symbol": "HBAR", "direction": "SHORT", "remaining_qty": 1.0,
+            "closed": False, "tp_filled_qty": {}, "tp_filled_qty_by_order": {"TP-REST": 0.2},
+            "tp_orders": [{"leg": "tp1", "order_id": "TP-REST", "qty": 1.0}],
+        },
+    }
+    monkeypatch.setattr(recon.bingx, "get_order", lambda *_a, **_k: {
+        "status": "ok", "order_id": "TP-REST", "order_status": "PARTIALLYFILLED", "executed_qty": 0.5,
+        "avg_price": 99.0, "orig_qty": 1.0,
+    })
+    monkeypatch.setattr(recon.time, "monotonic", lambda: 10.0)
+    state = {"queries_used": 0, "query_budget": 5, "started_monotonic": 10.0, "time_budget_sec": 10.0}
+    qty, evidence, exhausted = recon._pending_exit_fill_evidence(
+        active, ("HBAR-USDT", "SHORT"), 0.3, state,
+    )
+    assert qty == pytest.approx(0.3)
+    assert evidence[0]["order_status"] == "PARTIALLY_FILLED"
+    assert evidence[0]["unapplied_fill_qty"] == pytest.approx(0.3)
+    assert exhausted is False
+
 def test_daily_reconciliation_keeps_critical_when_fresh_position_read_disagrees_with_fill(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()

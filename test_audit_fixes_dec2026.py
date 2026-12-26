@@ -60,7 +60,7 @@ def test_all_immediate_market_tps_and_two_flat_reads_return_closed_status(monkey
     monkeypatch.setattr(bingx, "get_contract", lambda _s: {
         "quantityPrecision": 3, "pricePrecision": 2, "tradeMinQuantity": "0.001",
     })
-    sl = {"orderId": "SL1", "type": "STOP_MARKET", "stopPrice": "93", "origQty": "1.0"}
+    sl = {"orderId": "SL1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "93", "origQty": "1.0"}
     monkeypatch.setattr(bingx, "get_open_protection_directional", lambda *a, **k: {
         "status": "ok", "sl_orders": [sl], "tp_orders": [],
     })
@@ -97,6 +97,47 @@ def test_all_immediate_market_tps_and_two_flat_reads_return_closed_status(monkey
     assert len(flat_reads) == 2
     assert [row["order_id"] for row in result["tp_orders"]] == ["MKT1", "MKT2"]
 
+
+
+def test_execute_new_position_preserves_flat_unattributed_close_without_retrying_market(monkeypatch):
+    import run_once as ro
+
+    monkeypatch.setattr(ro, "REQUIRE_MULTI_TP", True)
+    monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *_a, **_k: None)
+    monkeypatch.setattr(ro, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
+    monkeypatch.setattr(ro, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {
+        "status": "ok", "qty": 1.0, "sizing_price": 100.0, "leverage": 10,
+        "quantity_precision": 3, "min_qty": 0.001, "min_notional": 0.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+    })
+    monkeypatch.setattr(ro, "open_market", lambda *a, **k: {
+        "status": "opened", "order_id": "ENTRY-1", "order_reference_price": 100.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+        "tp_preflight": k.get("preflight_result"),
+    })
+    monkeypatch.setattr(ro, "wait_for_position_fill_directional", lambda **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0, "entryPrice": 100.0,
+    })
+    monkeypatch.setattr(ro, "install_protection", lambda **_k: {
+        "status": "POSITION_CLOSED_UNATTRIBUTED", "tp_mode": "two_tp",
+        "tp_orders": [{"leg": "tp1", "status": "error", "immediate_market": True, "order_id": "M1", "executed_qty": 0.0}],
+        "protection_audit": {"audit_reason": "POSITION_FLAT_WITHOUT_FULL_MARKET_TP_EXECUTION_EVIDENCE"},
+    })
+    monkeypatch.setattr(ro, "emergency_close_position", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not submit a second close against a confirmed-flat position")))
+    actions = []
+    monkeypatch.setattr(ro, "record_action", lambda row: actions.append(row))
+
+    result = ro.execute_new_position(
+        "TEST", "LONG", 100.0,
+        {"risk_pct": 7.0, "planned_weighted_rr": 1.2, "signal_price": 100.0, "event_type": "DIVERGENCE"},
+        "EVT_UNATTRIBUTED_FLAT", pre_entry_position_absent=True,
+    )
+
+    assert result["status"] == "opened_protection_check_required"
+    assert result["protection"]["status"] == "POSITION_CLOSED_UNATTRIBUTED"
+    assert any(row["record_type"] == "POST_FILL_POSITION_CLOSED_UNATTRIBUTED" for row in actions)
 
 def test_entry_quarantine_without_exchange_order_id_uses_client_id_lookup(monkeypatch, tmp_path):
     import json
@@ -179,3 +220,110 @@ def test_execute_new_position_does_not_rollback_confirmed_immediate_tp_close(mon
     assert result["status"] == "opened_protection_check_required"
     assert result["protection"]["status"] == "CLOSED_BY_IMMEDIATE_TP"
     assert any(row["record_type"] == "POST_FILL_POSITION_CLOSED_BY_IMMEDIATE_TP" for row in actions)
+
+
+def test_execute_new_position_reuses_nested_emergency_result_without_second_close(monkeypatch):
+    """A resize emergency result must reach run_once and prevent a second MARKET close."""
+    import run_once as ro
+
+    monkeypatch.setattr(ro, "REQUIRE_MULTI_TP", False)
+    monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *_a: None)
+    monkeypatch.setattr(ro, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
+    monkeypatch.setattr(ro, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {
+        "status": "ok", "qty": 1.0, "sizing_price": 100.0, "leverage": 10,
+        "quantity_precision": 3, "min_qty": 0.001, "min_notional": 0.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+    })
+    monkeypatch.setattr(ro, "open_market", lambda *a, **k: {
+        "status": "opened", "order_id": "ENTRY-1", "order_reference_price": 100.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+        "tp_preflight": k.get("preflight_result"),
+    })
+    monkeypatch.setattr(ro, "wait_for_position_fill_directional", lambda **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0, "entryPrice": 100.0,
+    })
+    nested_emergency = {
+        "status": "unknown", "close_order_submitted": True,
+        "error": "close order state unresolved", "escalation_required": True,
+    }
+    monkeypatch.setattr(ro, "install_protection", lambda **_k: {
+        "status": "PROTECTION_FAILED", "tp_mode": "two_tp",
+        "protection_audit": {"audit_reason": "SL_RESIZE_POSITION_LOOKUP_FAILED", "emergency_close": nested_emergency},
+        "emergency_close": nested_emergency, "rolled_back": False,
+    })
+    monkeypatch.setattr(ro, "emergency_close_position", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not submit a second MARKET close after an unresolved close attempt")
+    ))
+    monkeypatch.setattr(ro, "_finalize_rollback_protection_cleanup", lambda *_a, **_k: {"status": "pending"})
+    monkeypatch.setattr(ro, "record_action", lambda _row: None)
+    monkeypatch.setattr(ro, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0,
+    })
+
+    result = ro.execute_new_position(
+        "TEST", "LONG", 100.0,
+        {"risk_pct": 7.0, "planned_weighted_rr": 1.2, "signal_price": 100.0, "event_type": "DIVERGENCE"},
+        "EVT_RESIZE_UNKNOWN", pre_entry_position_absent=True,
+    )
+
+    assert result["status"] == "opened_protection_failed"
+    assert result["protection"]["emergency_close"] is nested_emergency
+    assert result["protection"]["rolled_back"] is False
+
+
+def test_execute_new_position_strict_two_tp_reuses_unresolved_resize_close(monkeypatch):
+    """Strict two-TP rollback must not mint another close after an unresolved close attempt."""
+    import run_once as ro
+
+    monkeypatch.setattr(ro, "REQUIRE_MULTI_TP", True)
+    monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *_a: None)
+    monkeypatch.setattr(ro, "to_bx_symbol", lambda _s: "TEST-USDT")
+    monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
+    monkeypatch.setattr(ro, "_current_close_price", lambda _s: 100.0)
+    monkeypatch.setattr(ro, "build_tp_levels", lambda *_a, **_k: (7.0, [
+        {"leg": "tp1", "pnl_pct": 4.0, "close_fraction": 0.25},
+        {"leg": "tp2", "pnl_pct": 10.0, "close_fraction": 0.75},
+    ]))
+    monkeypatch.setattr(ro, "preflight_market_entry", lambda *a, **k: {
+        "status": "ok", "qty": 1.0, "sizing_price": 100.0, "leverage": 10,
+        "quantity_precision": 3, "min_qty": 0.001, "min_notional": 0.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+    })
+    monkeypatch.setattr(ro, "open_market", lambda *a, **k: {
+        "status": "opened", "order_id": "ENTRY-1", "order_reference_price": 100.0,
+        "contract_metadata": {"quantityPrecision": 3, "tradeMinQuantity": "0.001", "size": "1", "tradeMinUSDT": "0"},
+        "tp_preflight": k.get("preflight_result"),
+    })
+    monkeypatch.setattr(ro, "wait_for_position_fill_directional", lambda **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0, "entryPrice": 100.0,
+    })
+    nested_emergency = {
+        "status": "unknown", "close_order_submitted": True,
+        "error": "close order state unresolved", "escalation_required": True,
+    }
+    monkeypatch.setattr(ro, "install_protection", lambda **_k: {
+        "status": "PROTECTION_FAILED", "tp_mode": "unavailable",
+        "protection_audit": {"audit_reason": "SL_RESIZE_POSITION_LOOKUP_FAILED", "emergency_close": nested_emergency},
+        "emergency_close": nested_emergency, "rolled_back": False,
+        "effective_tp_levels": [], "effective_weighted_rr": 0.0,
+    })
+    monkeypatch.setattr(ro, "emergency_close_position", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must reuse unresolved resize close in strict two-TP branch")
+    ))
+    monkeypatch.setattr(ro, "_finalize_rollback_protection_cleanup", lambda *_a, **_k: {"status": "pending"})
+    monkeypatch.setattr(ro, "record_action", lambda _row: None)
+    monkeypatch.setattr(ro, "get_position_directional", lambda *_a, **_k: {
+        "status": "found", "positionAmt": 1.0, "avgPrice": 100.0,
+    })
+
+    result = ro.execute_new_position(
+        "TEST", "LONG", 100.0,
+        {"risk_pct": 7.0, "planned_weighted_rr": 1.2, "signal_price": 100.0, "event_type": "DIVERGENCE"},
+        "EVT_STRICT_RESIZE_UNKNOWN", pre_entry_position_absent=True,
+    )
+
+    assert result["status"] == "opened_protection_failed"
+    assert result["emergency_close"] is nested_emergency
+    assert result["rollback_state_unknown"] is True

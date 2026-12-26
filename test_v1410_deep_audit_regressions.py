@@ -42,7 +42,7 @@ def test_orphan_be_and_profit_lock_stop_are_preserved_and_validated():
     assert not ro._is_be_or_profit_side_stop("LONG", 100.0, 100.31)
     assert not ro._is_be_or_profit_side_stop("SHORT", 100.0, 99.69)
 
-    order = {"type": "STOP_MARKET", "stopPrice": "100.25", "origQty": "2"}
+    order = {"type": "STOP_MARKET", "side": "SELL", "stopPrice": "100.25", "origQty": "2"}
     assert bingx._validate_sl_order_for_position(
         order, "LONG", 100.0, expected_price=100.25, expected_qty=2.0,
     )
