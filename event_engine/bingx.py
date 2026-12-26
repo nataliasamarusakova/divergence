@@ -48,7 +48,7 @@ SECRET_KEY = os.environ.get("BINGX_SECRET_KEY", "").strip()
 BASE_URL = os.environ.get("BINGX_BASE_URL", "https://open-api-vst.bingx.com").rstrip("/")
 MARGIN_USDT = float(os.environ.get("BINGX_MARGIN_USDT", "1"))
 REQUIRE_MULTI_TP = os.environ.get("REQUIRE_MULTI_TP", os.environ.get("REJECT_SINGLE_TP", "false")).strip().lower() == "true"
-MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "1.05")))
+MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "0.85")))
 LEVERAGE = int(os.environ.get("BINGX_LEVERAGE", "10"))
 MAX_LEVERAGE = int(os.environ.get("BINGX_MAX_LEVERAGE", "10"))
 

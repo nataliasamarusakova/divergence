@@ -10,7 +10,8 @@ CONFIRMED = "BINGX_ORDER_LINKED_FILLS_AND_INCOME_CONFIRMED"
 
 def summarize(records):
     branches = {k: Counter() for k in ("C1_ONLY", "C6_ONLY", "C1_AND_C6")}
-    seen = set()
+    seen_trades = set()
+    seen_events = set()
     for rec in records:
         if rec.get("record_type") != "TRADE_CLOSE":
             continue
@@ -18,10 +19,16 @@ def summarize(records):
         branch = admission.get("reason")
         if admission.get("version") != APP_VERSION or branch not in branches:
             continue
-        key = (rec.get("trade_id"), rec.get("event_id"), rec.get("closed_ts"))
-        if key in seen:
+        trade_id = str(rec.get("trade_id") or "").strip()
+        event_id = str(rec.get("event_id") or "").strip()
+        if not trade_id and not event_id:
+            raise ValueError("Missing policy close identity. Reconcile before summing PnL.")
+        if (trade_id and trade_id in seen_trades) or (event_id and event_id in seen_events):
             raise ValueError("Duplicate policy close. Reconcile before summing PnL.")
-        seen.add(key)
+        if trade_id:
+            seen_trades.add(trade_id)
+        if event_id:
+            seen_events.add(event_id)
         group = branches[branch]
         group["closed"] += 1
         net = finite_number(rec.get("net_pnl_usdt"))

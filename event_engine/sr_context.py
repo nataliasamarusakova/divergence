@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-"""Binance USDⓈ-M Futures 3H Demand/Supply context for strict pre-order validation.
+"""Binance USDⓈ-M Futures 4H Demand/Supply context for strict pre-order validation.
 
 S/R levels and the live directional price are sourced exclusively from the same
 active Binance USDⓈ-M USDT perpetual contract used by the signal engine. Fully
-closed 1H Futures candles are aggregated into exact UTC-aligned 3H candles.
+closed native 4H Futures candles are used directly.
 All HTTP transport, pacing, retries, exchange metadata and VPN proxy routing are
 owned by ``event_engine.binance``; this module does not create a second HTTP path.
 """
@@ -26,12 +26,11 @@ from pine_r541_sr import Candle, compute_current_sr
 
 log = logging.getLogger("event_engine")
 
-SR_TIMEFRAME = "3h"
-SR_INTERVAL_MS = 3 * 60 * 60 * 1000
-SR_SOURCE_INTERVAL_MS = 60 * 60 * 1000
-# Binance Futures does not provide a native 3h kline interval. Use its native 1h
-# contract candles and aggregate only complete UTC-aligned groups of three.
-SR_SOURCE_KLINE_LIMIT_1H = max(300, min(1500, int(os.environ.get("AJAY_SR_KLINE_LIMIT_1H", "1000"))))
+SR_TIMEFRAME = "4h"
+SR_INTERVAL_MS = 4 * 60 * 60 * 1000
+SR_SOURCE_INTERVAL_MS = SR_INTERVAL_MS
+# Shared native 4H history for trading and diagnostic.
+SR_SOURCE_KLINE_LIMIT_4H = max(300, min(1499, int(os.environ.get("AJAY_SR_KLINE_LIMIT_4H", "500"))))
 # User-approved hard rule: candidate must be within 3.5% of nearest actionable zone.
 SR_DIRECTIONAL_MAX_DISTANCE_PCT = 3.5
 SR_SWING_LENGTH = max(1, int(os.environ.get("AJAY_SR_SWING_LENGTH", "10")))
@@ -43,7 +42,7 @@ SR_ENTRY_BUFFER_PCT = max(0.0, float(os.environ.get("AJAY_SR_ENTRY_BUFFER_PCT", 
 SR_TARGET_BUFFER_PCT = max(0.0, float(os.environ.get("AJAY_SR_TARGET_BUFFER_PCT", "0.05")))
 SR_TARGET_BUFFER_R = max(0.0, float(os.environ.get("AJAY_SR_TARGET_BUFFER_R", "0.10")))
 SR_SUPPORT_CONTEXT_MAX_R = max(0.0, float(os.environ.get("AJAY_SR_SUPPORT_CONTEXT_MAX_R", "3.0")))
-SR_MAX_DATA_AGE_MIN = max(30.0, float(os.environ.get("AJAY_SR_MAX_DATA_AGE_MIN", "190")))
+SR_MAX_DATA_AGE_MIN = max(30.0, float(os.environ.get("AJAY_SR_MAX_DATA_AGE_MIN", "250")))
 
 _CACHE: dict[str, dict[str, Any]] = {}
 _CACHE_LOCK = threading.Lock()
@@ -96,21 +95,21 @@ def resolve_futures_symbol(symbol: str) -> dict[str, Any]:
     }
 
 
-def _fetch_closed_1h_futures(
+def _fetch_closed_4h_futures(
     symbol: str,
     *,
     resolved: dict[str, Any] | None = None,
     limit: int | None = None,
 ) -> tuple[list[Candle], dict[str, Any]]:
-    """Fetch fully closed 1h klines from the resolved Futures perpetual contract."""
+    """Fetch fully closed 4h klines from the resolved Futures perpetual contract."""
     resolved = dict(resolved or resolve_futures_symbol(symbol))
-    kline_limit = SR_SOURCE_KLINE_LIMIT_1H if limit is None else max(1, min(1500, int(limit)))
+    kline_limit = SR_SOURCE_KLINE_LIMIT_4H if limit is None else max(1, min(1499, int(limit)))
     try:
-        rows = fetch_futures_klines(resolved["source_symbol"], "1h", limit=kline_limit)
+        rows = fetch_futures_klines(resolved["source_symbol"], SR_TIMEFRAME, limit=kline_limit)
     except BinanceSymbolUnavailableError as exc:
         raise SRSymbolUnavailableError(str(exc)) from exc
     if not isinstance(rows, list):
-        raise ValueError(f"Binance Futures 1H klines response is not a list for {resolved['source_symbol']}")
+        raise ValueError(f"Binance Futures 4H klines response is not a list for {resolved['source_symbol']}")
 
     candles: list[Candle] = []
     previous_open_time: int | None = None
@@ -141,85 +140,16 @@ def _fetch_closed_1h_futures(
             continue
         if previous_open_time is not None and open_time <= previous_open_time:
             raise ValueError(
-                f"Binance Futures 1H klines are duplicated or out of order for {resolved['source_symbol']}"
+                f"Binance Futures 4H klines are duplicated or out of order for {resolved['source_symbol']}"
             )
         candles.append(candle)
         previous_open_time = open_time
 
-    if len(candles) < SR_MIN_CANDLES * 3:
-        raise ValueError(
-            f"Only {len(candles)} closed Binance Futures 1H candles available from "
-            f"{resolved['source_symbol']}; need at least {SR_MIN_CANDLES * 3} to build {SR_MIN_CANDLES} 3H bars"
-        )
+    if len(candles) < SR_MIN_CANDLES:
+        raise ValueError(f"Insufficient closed Futures 4H history: {len(candles)} < {SR_MIN_CANDLES}")
+    if any(right.ts - left.ts != SR_INTERVAL_MS for left, right in zip(candles, candles[1:])):
+        raise ValueError("Incomplete Futures 4H history: missing UTC-aligned candle")
     return candles, resolved
-
-
-def _aggregate_closed_3h_candles(hourly_candles: list[Candle]) -> list[Candle]:
-    """Aggregate closed 1H Futures candles into exact UTC-aligned 3H candles.
-
-    A 3h bar is emitted only when all three expected 1h open timestamps exist.
-    OHLCV aggregation is first-open, max-high, min-low, last-close and summed base volume.
-    """
-    groups: dict[int, dict[int, Candle]] = {}
-    previous_ts: int | None = None
-    for candle in hourly_candles:
-        ts = int(candle.ts)
-        if previous_ts is not None and ts <= previous_ts:
-            raise ValueError("Binance Futures 1H candles are duplicated or out of order before 3H aggregation")
-        previous_ts = ts
-        bucket_open = (ts // SR_INTERVAL_MS) * SR_INTERVAL_MS
-        groups.setdefault(bucket_open, {})[ts] = candle
-
-    aggregated: list[Candle] = []
-    for bucket_open in sorted(groups):
-        members = groups[bucket_open]
-        expected = (bucket_open, bucket_open + SR_SOURCE_INTERVAL_MS, bucket_open + 2 * SR_SOURCE_INTERVAL_MS)
-        if any(ts not in members for ts in expected):
-            continue
-        bars = [members[ts] for ts in expected]
-        aggregated.append(Candle(
-            ts=bucket_open,
-            open=float(bars[0].open),
-            high=max(float(bar.high) for bar in bars),
-            low=min(float(bar.low) for bar in bars),
-            close=float(bars[-1].close),
-            volume=sum(float(bar.volume) for bar in bars),
-        ))
-    return aggregated
-
-
-def _fetch_closed_3h_futures(
-    symbol: str,
-    *,
-    resolved: dict[str, Any] | None = None,
-    limit: int | None = None,
-) -> tuple[list[Candle], dict[str, Any]]:
-    """Build the production 3h S/R series from Binance Futures 1h klines."""
-    hourly_candles, meta = _fetch_closed_1h_futures(symbol, resolved=resolved, limit=limit)
-    minimum = SR_MIN_CANDLES
-    if limit is not None and int(limit) < minimum * 3:
-        raise ValueError(
-            f"Requested {limit} source 1H candles cannot build {minimum} closed 3H bars; "
-            f"at least {minimum * 3} source 1H candles are required"
-        )
-    candles_3h = _aggregate_closed_3h_candles(hourly_candles)
-    if len(candles_3h) < minimum:
-        raise ValueError(
-            f"Only {len(candles_3h)} complete closed Futures 3H candles can be aggregated from "
-            f"{len(hourly_candles)} 1H candles for {meta.get('source_symbol')}; need {minimum}"
-        )
-    gaps = [
-        (left.ts, right.ts)
-        for left, right in zip(candles_3h, candles_3h[1:])
-        if right.ts - left.ts != SR_INTERVAL_MS
-    ]
-    if gaps:
-        first_left, first_right = gaps[0]
-        raise ValueError(
-            "Incomplete Futures 3H history: missing one or more UTC-aligned 3H buckets "
-            f"between {first_left} and {first_right} for {meta.get('source_symbol')}"
-        )
-    return candles_3h, meta
 
 
 def get_futures_current_price(symbol: str, *, snapshot: dict[str, Any] | None = None) -> float:
@@ -261,8 +191,11 @@ def get_cached_sr_snapshot(
                     return cached_copy
                 _CACHE.pop(key, None)
 
-    candles, resolved = _fetch_closed_3h_futures(symbol, limit=limit)
+    candles, resolved = _fetch_closed_4h_futures(symbol, limit=limit)
     latest_ts = candles[-1].ts
+    expected_ts = (int(time.time() * 1000) // SR_INTERVAL_MS - 1) * SR_INTERVAL_MS
+    if latest_ts != expected_ts:
+        raise ValueError(f"SR Futures 4H latest closed candle mismatch: {latest_ts} != {expected_ts}")
     state = compute_current_sr(
         candles,
         swing_length=SR_SWING_LENGTH,
@@ -280,8 +213,8 @@ def get_cached_sr_snapshot(
         "source": "binance_usds_m_futures",
         "timeframe": SR_TIMEFRAME,
         "interval_ms": SR_INTERVAL_MS,
-        "source_interval": "1h_aggregated",
-        "closed_candle_count_3h": len(candles),
+        "source_interval": "4h",
+        "closed_candle_count_4h": len(candles),
         "source_symbol": resolved["source_symbol"],
         "source_symbol_requested": resolved["requested_symbol"],
         "source_alias_kind": resolved["source_alias_kind"],
@@ -391,7 +324,7 @@ def evaluate_sr_directional_zone(
     current_price: float,
     direction: str,
 ) -> dict[str, Any]:
-    """Hard directional S/R gate for a closed 3H Binance USDⓈ-M Futures snapshot.
+    """Hard directional S/R gate for a closed 4H Binance USDⓈ-M Futures snapshot.
 
     A pivot-low zone (``L`` / Demand) permits LONG only; a pivot-high zone
     (``H`` / Supply) permits SHORT only. Only unbroken zones on the actionable
@@ -408,11 +341,11 @@ def evaluate_sr_directional_zone(
     if price is None:
         raise ValueError(f"Invalid Binance Futures current price={current_price!r}")
     timeframe = str(snapshot.get("timeframe") or "").strip().lower()
-    if timeframe != "3h":
+    if timeframe != "4h":
         return {
             "reject": True,
             "reject_reason": "SR_TIMEFRAME_MISMATCH",
-            "expected_timeframe": "3h",
+            "expected_timeframe": "4h",
             "actual_timeframe": timeframe or None,
             "current_price": price,
             "direction": d,
@@ -452,8 +385,8 @@ def evaluate_sr_directional_zone(
 
     base = {
         "source": snapshot.get("source"),
-        "timeframe": timeframe,
         "source_symbol": snapshot.get("source_symbol"),
+        "timeframe": snapshot.get("timeframe"),
         "snapshot_latest_closed_timestamp": snapshot.get("latest_closed_timestamp"),
         "snapshot_latest_closed_age_min": snapshot.get("latest_closed_age_min"),
         "current_price": price,
@@ -543,11 +476,13 @@ def evaluate_sr_room(
     d = str(direction).upper()
     if d not in {"LONG", "SHORT"}:
         raise ValueError(f"Invalid direction={direction}")
-    if entry_price <= 0 or risk_pct <= 0:
+    if not all(math.isfinite(v) and v > 0 for v in (entry_price, risk_pct)):
         raise ValueError("Invalid entry/risk for SR room")
     if len(target_rrs) < 2 or any(not math.isfinite(float(rr)) or float(rr) <= 0 for rr in target_rrs):
         raise ValueError("SR room requires at least two positive finite TP targets")
 
+    if snapshot.get("timeframe") != SR_TIMEFRAME:
+        raise ValueError("SR room requires a 4H snapshot")
     risk_distance = entry_price * risk_pct / 100.0
     buffer = _room_buffer(entry_price, risk_distance)
     entry_buffer = entry_price * SR_ENTRY_BUFFER_PCT / 100.0
@@ -628,6 +563,7 @@ def evaluate_sr_room(
         "source_symbol_requested": snapshot.get("source_symbol_requested"),
         "source_alias_kind": snapshot.get("source_alias_kind"),
         "underlying_asset": snapshot.get("underlying_asset"),
+        "timeframe": snapshot.get("timeframe"),
         "snapshot_latest_closed_timestamp": snapshot.get("latest_closed_timestamp"),
         "snapshot_latest_closed_age_min": snapshot.get("latest_closed_age_min"),
         "cwidth": snapshot.get("cwidth"),
