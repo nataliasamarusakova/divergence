@@ -58,7 +58,7 @@ def test_discover_symbols_uses_trade_actions_and_active_data(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "actions.jsonl").write_text(
-        json.dumps({"symbol": "ETH", "reason": "SR_3H_DIRECTIONAL_REJECTED"}) + "\n",
+        json.dumps({"symbol": "ETH", "reason": "SR_4H_DIRECTIONAL_REJECTED"}) + "\n",
         encoding="utf-8",
     )
     (tmp_path / "active_trades.json").write_text(
@@ -155,7 +155,7 @@ def test_discover_symbols_reads_compressed_archive_shards(tmp_path):
     archive_dir.mkdir()
     shard = archive_dir / "actions-001.jsonl.gz"
     with gzip.open(shard, "wt", encoding="utf-8") as handle:
-        handle.write(json.dumps({"record_type": "CANDIDATE_FILTER_DECISION", "symbol": "SOL", "reason": "SR_3H_DIRECTIONAL_REJECTED"}) + "\n")
+        handle.write(json.dumps({"record_type": "CANDIDATE_FILTER_DECISION", "symbol": "SOL", "reason": "SR_4H_DIRECTIONAL_REJECTED"}) + "\n")
     symbols, counts = exporter.discover_symbols(tmp_path)
     assert symbols == ["BTC", "SOL"]
     assert counts["archive_shard_count"] == 1

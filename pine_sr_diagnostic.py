@@ -12,7 +12,9 @@ from event_engine.sr_context import get_cached_sr_snapshot
 from event_engine.sr_context import resolve_futures_symbol
 from event_engine.sr_context import _build_zones
 
-DIAGNOSTIC_SOURCE_1H_LIMIT = 1500
+from event_engine.sr_context import SR_SOURCE_KLINE_LIMIT_4H
+
+DIAGNOSTIC_SOURCE_4H_LIMIT = SR_SOURCE_KLINE_LIMIT_4H
 
 
 def format_pine_price(value: float | None) -> str:
@@ -106,10 +108,12 @@ def main() -> int:
 
     resolved = resolve_futures_symbol(args.symbol)
     state = get_cached_sr_snapshot(
-        args.symbol, limit=DIAGNOSTIC_SOURCE_1H_LIMIT, include_horizontal_sr=True
+        args.symbol, limit=DIAGNOSTIC_SOURCE_4H_LIMIT, include_horizontal_sr=True
     )
     if resolved.get("source_symbol") != state.get("source_symbol"):
         raise RuntimeError("Resolved Binance Futures contract does not match the SR snapshot")
+    if state.get("timeframe") != "4h":
+        raise RuntimeError("Diagnostic requires a 4H snapshot")
     horizontal = state.get("horizontal_sr")
     if not isinstance(horizontal, dict):
         raise RuntimeError("Missing Ajay R5.41 horizontal SR calculation")

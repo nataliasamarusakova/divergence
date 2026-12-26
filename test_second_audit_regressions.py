@@ -43,7 +43,7 @@ def test_pending_close_journal_without_snapshot_fails_closed(tmp_path, monkeypat
 def test_sr_data_retry_history_is_loaded_when_mandatory_directional_gate_is_enabled(monkeypatch):
     import run_once
 
-    monkeypatch.setattr(run_once, "SR_3H_DIRECTIONAL_GATE_ENABLED", True)
+    monkeypatch.setattr(run_once, "SR_4H_DIRECTIONAL_GATE_ENABLED", True)
     monkeypatch.setattr(run_once, "AJAY_SR_ROOM_ENABLED", False)
     monkeypatch.setattr(run_once, "AJAY_SR_ROOM_MODE", "off")
     assert run_once._should_load_sr_data_failure_counts() is True

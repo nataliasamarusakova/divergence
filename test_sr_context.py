@@ -28,8 +28,8 @@ def _snapshot(*zones):
         accepted.append({"price": center, "kind": kind, "points": 2, "countpp": len(accepted) + 1})
     return {
         "source": "binance_usds_m_futures",
-        "timeframe": "3h",
-        "interval_ms": 10_800_000,
+        "timeframe": "4h",
+        "interval_ms": 14_400_000,
         "source_symbol": "TESTUSDT",
         "latest_closed_timestamp": 1_000_000,
         "latest_closed_age_min": 10.0,
@@ -176,7 +176,7 @@ def test_sui_short_demand_zone_beyond_tp1_leaves_room_for_breakeven():
 
     snapshot = {
         "source": "binance_usds_m_futures",
-        "timeframe": "3h",
+        "timeframe": "4h",
         "source_symbol": "SUIUSDT",
         "active_zones": [{
             "kind": "L",
@@ -248,10 +248,10 @@ def test_lazy_sr_fetch_is_cached_per_latest_closed_bar(monkeypatch):
     import event_engine.sr_context as sr
     sr.clear_sr_cache()
     calls = {"n": 0}
-    candles = [sr.Candle(i * 10_800_000, 1, 2, 0.5, 1.5, 10) for i in range(300)]
-    fake_now = (candles[-1].ts + 10_799_999 + 60_000) / 1000.0
+    candles = [sr.Candle(i * 14_400_000, 1, 2, 0.5, 1.5, 10) for i in range(300)]
+    fake_now = (candles[-1].ts + 14_399_999 + 60_000) / 1000.0
     monkeypatch.setattr(sr.time, "time", lambda: fake_now)
-    monkeypatch.setattr(sr, "_fetch_closed_3h_futures", lambda symbol, **kwargs: calls.__setitem__("n", calls["n"] + 1) or (candles, {
+    monkeypatch.setattr(sr, "_fetch_closed_4h_futures", lambda symbol, **kwargs: calls.__setitem__("n", calls["n"] + 1) or (candles, {
         "requested_symbol": "TESTUSDT", "source_symbol": "TESTUSDT", "underlying_asset": "TEST",
         "source_alias_kind": "EXACT_FUTURES", "contract_type": "PERPETUAL", "quote_asset": "USDT",
     }))
@@ -266,7 +266,7 @@ def test_lazy_sr_fetch_is_cached_per_latest_closed_bar(monkeypatch):
     assert calls["n"] == 1
 
 
-def test_sr_cache_refreshes_after_a_new_3h_bar_closes(monkeypatch):
+def test_sr_cache_refreshes_after_a_new_4h_bar_closes(monkeypatch):
     import event_engine.sr_context as sr
 
     sr.clear_sr_cache()
@@ -283,7 +283,7 @@ def test_sr_cache_refreshes_after_a_new_3h_bar_closes(monkeypatch):
             "source_alias_kind": "EXACT_FUTURES", "contract_type": "PERPETUAL", "quote_asset": "USDT",
         }
 
-    monkeypatch.setattr(sr, "_fetch_closed_3h_futures", fake_fetch)
+    monkeypatch.setattr(sr, "_fetch_closed_4h_futures", fake_fetch)
     monkeypatch.setattr(sr, "compute_current_sr", lambda *args, **kwargs: {
         "levels": [1.0], "sr_levels": [None, 1.0], "highestph": 2.0, "lowestpl": 0.5,
         "cwidth": 0.1, "event_idx": 250, "event_timestamp": args[0][250].ts, "accepted": [],
@@ -355,7 +355,7 @@ def test_shadow_sr_does_not_mutate_two_tp_ladder(monkeypatch):
     )
     assert out["status"] == "opened_protected"
     assert [x["leg"] for x in captured["tp_levels"]] == ["tp1", "tp2"]
-    assert captured["tp_levels"][1]["pnl_pct"] == pytest.approx(2.7)
+    assert captured["tp_levels"][1]["pnl_pct"] == pytest.approx(2 * 8 / 7)
 
 
 def test_enforced_sr_data_failure_blocks_candidate_without_sending_order(monkeypatch):
@@ -445,8 +445,8 @@ def test_post_fill_sr_recheck_allows_zone_after_tp1(monkeypatch):
     )
     assert out["status"] == "opened_protected"
     assert [x["leg"] for x in captured["tp_levels"]] == ["tp1", "tp2"]
-    assert captured["tp_levels"][0]["pnl_pct"] == pytest.approx(1.1)
-    assert captured["tp_levels"][1]["pnl_pct"] == pytest.approx(2.7)
+    assert captured["tp_levels"][0]["pnl_pct"] == pytest.approx(2 * 2 / 7)
+    assert captured["tp_levels"][1]["pnl_pct"] == pytest.approx(2 * 8 / 7)
 
 def test_post_fill_sr_does_not_mutate_tp2_when_zone_is_after_tp1(monkeypatch):
     import run_once as ro
@@ -485,8 +485,8 @@ def test_post_fill_sr_does_not_mutate_tp2_when_zone_is_after_tp1(monkeypatch):
     )
     assert out["status"] == "opened_protected"
     assert [x["leg"] for x in captured["tp_levels"]] == ["tp1", "tp2"]
-    assert captured["tp_levels"][0]["pnl_pct"] == pytest.approx(1.1)
-    assert captured["tp_levels"][1]["pnl_pct"] == pytest.approx(2.7)
+    assert captured["tp_levels"][0]["pnl_pct"] == pytest.approx(2 * 2 / 7)
+    assert captured["tp_levels"][1]["pnl_pct"] == pytest.approx(2 * 8 / 7)
 
 
 
@@ -523,7 +523,7 @@ def test_futures_resolver_fails_closed_when_contract_is_not_listed(monkeypatch):
         sr.resolve_futures_symbol("NOTLISTED")
 
 
-def test_futures_1h_kline_fetch_uses_shared_binance_client_without_price_scaling(monkeypatch):
+def test_futures_4h_kline_fetch_uses_shared_binance_client_without_price_scaling(monkeypatch):
     import event_engine.sr_context as sr
 
     monkeypatch.setattr(sr, "SR_MIN_CANDLES", 2)
@@ -540,8 +540,8 @@ def test_futures_1h_kline_fetch_uses_shared_binance_client_without_price_scaling
     calls = []
     monkeypatch.setattr(sr, "fetch_futures_klines", lambda symbol, interval, limit: calls.append((symbol, interval, limit)) or rows)
 
-    candles, meta = sr._fetch_closed_1h_futures("1000SHIB", limit=6)
-    assert calls == [("1000SHIBUSDT", "1h", 6)]
+    candles, meta = sr._fetch_closed_4h_futures("1000SHIB", limit=6)
+    assert calls == [("1000SHIBUSDT", "4h", 6)]
     assert len(candles) == 6
     assert candles[0].open == pytest.approx(1.0)
     assert candles[0].volume == pytest.approx(5000.0)
@@ -597,7 +597,7 @@ def test_custom_sr_limit_is_passed_to_futures_klines_without_using_cache(monkeyp
     import event_engine.sr_context as sr
     sr.clear_sr_cache()
     seen = {}
-    candles = [sr.Candle(i * 10_800_000, 1, 2, 0.5, 1.5, 10) for i in range(300)]
+    candles = [sr.Candle(i * 14_400_000, 1, 2, 0.5, 1.5, 10) for i in range(300)]
 
     def fake_fetch(symbol, **kwargs):
         seen.update(kwargs)
@@ -610,8 +610,8 @@ def test_custom_sr_limit_is_passed_to_futures_klines_without_using_cache(monkeyp
             "quote_asset": "USDT",
         }
 
-    monkeypatch.setattr(sr, "_fetch_closed_3h_futures", fake_fetch)
-    monkeypatch.setattr(sr.time, "time", lambda: (candles[-1].ts + 10_799_999 + 60_000) / 1000.0)
+    monkeypatch.setattr(sr, "_fetch_closed_4h_futures", fake_fetch)
+    monkeypatch.setattr(sr.time, "time", lambda: (candles[-1].ts + 14_399_999 + 60_000) / 1000.0)
     monkeypatch.setattr(sr, "compute_current_sr", lambda *args, **kwargs: {
         "levels": [1.0], "sr_levels": [None, 1.0], "highestph": 2.0, "lowestpl": 0.5,
         "cwidth": 0.1, "event_idx": 250, "event_timestamp": candles[250].ts, "accepted": [],

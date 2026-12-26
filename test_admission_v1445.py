@@ -78,7 +78,7 @@ def test_unconfirmed_rollback_and_unwritable_quarantine(monkeypatch,bad_position
     monkeypatch.setattr(ro,"EXECUTION_ENABLED",True)
     monkeypatch.setattr(ro,"_ENTRY_EXECUTION_SAFETY_LATCH_REASON",None)
     monkeypatch.setattr(ro,"_pending_protection_cleanup_for",lambda *a:None)
-    for k in ["CROSS_EXCHANGE_PRICE_GUARD_ENABLED","SR_3H_DIRECTIONAL_GATE_ENABLED","AJAY_SR_ROOM_ENABLED"]:
+    for k in ["CROSS_EXCHANGE_PRICE_GUARD_ENABLED","SR_4H_DIRECTIONAL_GATE_ENABLED","AJAY_SR_ROOM_ENABLED"]:
         monkeypatch.setattr(ro,k,False)
     monkeypatch.setattr(ro,"_current_close_price",lambda *a:100.)
     monkeypatch.setattr(ro,"get_futures_current_price",lambda *a,**kw:100.)
@@ -116,3 +116,14 @@ def test_invalid_latest_4h_bar(bad):
     result=evaluate_trend_filter(symbol='TEST',direction='LONG',event_type='CRT_BULLISH',df_1h=None,df_4h=frame,btc_1h_df=None,decision_ts_ms=times[-1])
     assert result['trend_4h']=='UNKNOWN'
     assert result['trend_reject_reason']=='TREND_4H_UNKNOWN'
+
+
+def test_policy_duplicate_close_changed_timestamp():
+    from event_engine.policy_results import summarize, CONFIRMED
+    rec = dict(record_type="TRADE_CLOSE", setup={"admission":evaluate_entry("SHORT",setup())},
+               trade_id="a", event_id="evt", closed_ts=1, net_pnl_usdt=3.0, pnl_costs_status=CONFIRMED)
+    for duplicate in (dict(rec, closed_ts=2), dict(rec, trade_id="b"), dict(rec, event_id="other")):
+        with pytest.raises(ValueError, match="Duplicate"):
+            summarize([rec, duplicate])
+    with pytest.raises(ValueError, match="Missing"):
+        summarize([dict(rec, trade_id=None, event_id=None)])

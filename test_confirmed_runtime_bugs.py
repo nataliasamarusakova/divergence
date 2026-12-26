@@ -65,8 +65,8 @@ def test_market_snapshot_sr_rejections_remain_retryable():
         "NO_DIRECTIONAL_ZONE_WITHIN_DISTANCE",
         "DIRECTION_CONTRADICTS_CURRENT_ZONE",
     ):
-        assert run_once._sr_3h_rejection_is_retryable(reason) is True
-    assert run_once._sr_3h_rejection_is_retryable("SR_SYMBOL_UNAVAILABLE") is False
+        assert run_once._sr_4h_rejection_is_retryable(reason) is True
+    assert run_once._sr_4h_rejection_is_retryable("SR_SYMBOL_UNAVAILABLE") is False
 
 
 @pytest.mark.parametrize(

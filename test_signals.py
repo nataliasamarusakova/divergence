@@ -331,7 +331,7 @@ def test_setup_and_tp_levels_symmetry():
     setup_long = build_event_setup({"direction": "LONG"}, df, entry_price=100.0)
     assert setup_long["invalidation_price"] < 100.0
     assert setup_long["target_price"] > 100.0
-    assert setup_long["planned_weighted_rr"] == pytest.approx(1.11)
+    assert setup_long["planned_weighted_rr"] == pytest.approx(6.2 / 7)
     sl_pct_l, tp_levels_l = build_tp_levels(setup_long, "LONG")
     assert sl_pct_l > 0
     assert len(tp_levels_l) == 2
@@ -341,7 +341,7 @@ def test_setup_and_tp_levels_symmetry():
     setup_short = build_event_setup({"direction": "SHORT"}, df, entry_price=100.0)
     assert setup_short["invalidation_price"] > 100.0
     assert setup_short["target_price"] < 100.0
-    assert setup_short["planned_weighted_rr"] == pytest.approx(1.11)
+    assert setup_short["planned_weighted_rr"] == pytest.approx(6.2 / 7)
     sl_pct_s, tp_levels_s = build_tp_levels(setup_short, "SHORT")
     assert sl_pct_s > 0
     assert len(tp_levels_s) == 2
@@ -2317,22 +2317,22 @@ def test_tighter_tp_levels_are_consistent_for_normal_and_squeeze():
 
     # Regular divergence setup
     div_setup = build_event_setup({"direction": "LONG", "event_type": "REGULAR_BULLISH_RSI"}, df, entry_price=100.0)
-    assert div_setup["target_rr"] == 1.35
-    assert div_setup["planned_weighted_rr"] == pytest.approx(1.11)
+    assert div_setup["target_rr"] == pytest.approx(8 / 7)
+    assert div_setup["planned_weighted_rr"] == pytest.approx(6.2 / 7)
     sl_pct_div, tp_div = build_tp_levels(div_setup, "LONG", event_type="REGULAR_BULLISH_RSI")
     assert [x["leg"] for x in tp_div] == ["tp1", "tp2"]
-    assert tp_div[0]["pnl_pct"] == pytest.approx(sl_pct_div * 0.55)
-    assert tp_div[1]["pnl_pct"] == pytest.approx(sl_pct_div * 1.35)
+    assert tp_div[0]["pnl_pct"] == pytest.approx(2.0)
+    assert tp_div[1]["pnl_pct"] == pytest.approx(8.0)
     assert [x["close_fraction"] for x in tp_div] == pytest.approx([0.30, 0.70])
 
     # Squeeze setup
     sq_setup = build_event_setup({"direction": "LONG", "event_type": "VOLATILITY_SQUEEZE_RELEASE"}, df, entry_price=100.0)
-    assert sq_setup["target_rr"] == 1.35
-    assert sq_setup["planned_weighted_rr"] == pytest.approx(1.11)
+    assert sq_setup["target_rr"] == pytest.approx(8 / 7)
+    assert sq_setup["planned_weighted_rr"] == pytest.approx(6.2 / 7)
     sl_pct_sq, tp_sq = build_tp_levels(sq_setup, "LONG", event_type="VOLATILITY_SQUEEZE_RELEASE")
     assert [x["leg"] for x in tp_sq] == ["tp1", "tp2"]
-    assert tp_sq[0]["pnl_pct"] == pytest.approx(sl_pct_sq * 0.55)
-    assert tp_sq[1]["pnl_pct"] == pytest.approx(sl_pct_sq * 1.35)
+    assert tp_sq[0]["pnl_pct"] == pytest.approx(2.0)
+    assert tp_sq[1]["pnl_pct"] == pytest.approx(8.0)
     assert tp_sq[0]["close_fraction"] == 0.30
     assert tp_sq[1]["close_fraction"] == 0.70
 
@@ -3367,21 +3367,21 @@ def test_15m_retest_policy_uses_continuation_for_already_confirmed_source_engine
     ) is False
 
 
-def test_only_one_hour_reversal_engines_defer_strategy_context_when_3h_sr_is_enabled(monkeypatch):
+def test_only_one_hour_reversal_engines_defer_strategy_context_when_4h_sr_is_enabled(monkeypatch):
     import run_once as ro
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", True)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", True)
     for engine in ["SFP", "LIQUIDITY_SWEEP", "BREAKER_BLOCK", "CRT"]:
-        assert ro._defer_1h_reversal_to_3h_sr({"timeframe": "1h", "event_fact": {"engine": engine}}) is True
-        assert ro._defer_1h_reversal_to_3h_sr({"timeframe": "4h", "event_fact": {"engine": engine}}) is False
-    assert ro._defer_1h_reversal_to_3h_sr({"timeframe": "1h", "event_fact": {"engine": "ORDER_BLOCK"}}) is False
+        assert ro._defer_1h_reversal_to_4h_sr({"timeframe": "1h", "event_fact": {"engine": engine}}) is True
+        assert ro._defer_1h_reversal_to_4h_sr({"timeframe": "4h", "event_fact": {"engine": engine}}) is False
+    assert ro._defer_1h_reversal_to_4h_sr({"timeframe": "1h", "event_fact": {"engine": "ORDER_BLOCK"}}) is False
 
 
-def test_one_hour_reversal_engines_restore_4h_strategy_context_when_3h_sr_is_disabled(monkeypatch):
+def test_one_hour_reversal_engines_restore_4h_strategy_context_when_4h_sr_is_disabled(monkeypatch):
     import run_once as ro
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", False)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", False)
     for engine in ["SFP", "LIQUIDITY_SWEEP", "BREAKER_BLOCK", "CRT"]:
         event = {"timeframe": "1h", "event_fact": {"engine": engine, "requires_htf_context": True}}
-        assert ro._defer_1h_reversal_to_3h_sr(event) is False, engine
+        assert ro._defer_1h_reversal_to_4h_sr(event) is False, engine
 
 
 def test_adverse_drift_ignores_favorable_retest_and_penalizes_chase():
@@ -3392,7 +3392,7 @@ def test_adverse_drift_ignores_favorable_retest_and_penalizes_chase():
     assert ro._entry_adverse_drift_pct(100.0, 98.0, "SHORT") == pytest.approx(2.0)
 
 
-def test_sr_prefilter_keeps_the_direction_allowed_by_3h_before_score_conflict():
+def test_sr_prefilter_keeps_the_direction_allowed_by_4h_before_score_conflict():
     import run_once as ro
     long = {"symbol": "TEST", "direction": "LONG", "score": 99.0, "event_id": "LONG1",
             "event": {"event_type": "REGULAR_BULLISH_RSI", "timeframe": "1h"}, "setup": {}}

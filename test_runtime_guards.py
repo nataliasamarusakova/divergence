@@ -2982,7 +2982,7 @@ def test_build_tp_levels_reflect_fixed_seven_percent_stop():
     }
     sl_pct, levels = build_tp_levels(setup, "LONG", event_type="DONCHIAN_RETEST_BREAKOUT")
     assert sl_pct == pytest.approx(7.0)
-    assert [x["pnl_pct"] for x in levels] == pytest.approx([3.85, 9.45])
+    assert [x["pnl_pct"] for x in levels] == pytest.approx([2.0, 8.0])
 
 def test_entry_quality_shadow_mode_does_not_reject(monkeypatch):
     import run_once as ro
@@ -3031,7 +3031,7 @@ def test_sr_retry_history_is_ignored_when_sr_disabled(monkeypatch, tmp_path):
 
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_MODE", "off")
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", False)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", False)
     trades = tmp_path / "trades.jsonl"
     trades.write_text(
         json.dumps({
@@ -3063,7 +3063,7 @@ def test_execute_new_position_rechecks_trigger_freshness_at_market_order_boundar
     monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *args, **kwargs: None)
     monkeypatch.setattr(ro, "REQUIRE_TRIGGER", True)
     monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", False)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_MODE", "off")
     monkeypatch.setattr(ro, "_current_close_price", lambda symbol: 100.0)
@@ -3096,7 +3096,7 @@ def test_execute_new_position_blocks_missing_trigger_timestamp_at_market_boundar
     monkeypatch.setattr(ro, "_pending_protection_cleanup_for", lambda *args, **kwargs: None)
     monkeypatch.setattr(ro, "REQUIRE_TRIGGER", True)
     monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", False)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_MODE", "off")
     monkeypatch.setattr(ro, "_current_close_price", lambda symbol: 100.0)
@@ -3120,7 +3120,7 @@ def test_execute_new_position_blocks_missing_trigger_timestamp_at_market_boundar
 def test_execute_new_position_skips_sr_path_when_disabled(monkeypatch):
     import run_once as ro
 
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", False)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_ENABLED", False)
     monkeypatch.setattr(ro, "AJAY_SR_ROOM_MODE", "off")
     monkeypatch.setattr(ro, "_current_close_price", lambda symbol: 100.0)
@@ -3355,7 +3355,7 @@ def test_unpersisted_unknown_entry_quarantine_activates_process_safety_latch(mon
     monkeypatch.setattr(ro, "_current_close_price", lambda _symbol: 100.0)
     monkeypatch.setattr(ro, "CROSS_EXCHANGE_PRICE_GUARD_ENABLED", False)
     monkeypatch.setattr(ro, "MAX_ENTRY_DRIFT_PCT", 0.0)
-    monkeypatch.setattr(ro, "SR_3H_DIRECTIONAL_GATE_ENABLED", True)
+    monkeypatch.setattr(ro, "SR_4H_DIRECTIONAL_GATE_ENABLED", True)
     monkeypatch.setattr(ro, "get_cached_sr_snapshot", lambda *_a, **_k: {"snapshot": True})
     monkeypatch.setattr(ro, "get_futures_current_price", lambda *_a, **_k: 100.0)
     monkeypatch.setattr(ro, "evaluate_sr_directional_zone", lambda *_a, **_k: {

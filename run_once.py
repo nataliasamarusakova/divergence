@@ -374,20 +374,20 @@ SYMBOL_QUARANTINE_MIN = float(os.environ.get("SYMBOL_QUARANTINE_MIN", "360"))
 
 # New normal positions use the configured two-leg TP ladder. Historical
 # persisted TP profiles remain unchanged during reconciliation.
-NORMAL_TP_RR = (0.55, 1.35)
+NORMAL_TP_RR = (2.0 / FIXED_STOP_LOSS_PCT, 8.0 / FIXED_STOP_LOSS_PCT)
 NORMAL_TP_FRACTIONS = (0.30, 0.70)
-NORMAL_PLANNED_WEIGHTED_RR = 1.11
+NORMAL_PLANNED_WEIGHTED_RR = sum(r * f for r, f in zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS))
 # Apply the same execution ladder to squeeze entries; event classification does
 # not silently change the user's requested profit-taking policy.
 SQUEEZE_TP_RR = NORMAL_TP_RR
 SQUEEZE_TP_FRACTIONS = NORMAL_TP_FRACTIONS
 SQUEEZE_PLANNED_WEIGHTED_RR = NORMAL_PLANNED_WEIGHTED_RR
 
-# Legacy 3H directional-zone veto. Production disables this in favor of the
+# Legacy 4H directional-zone veto. Production disables this in favor of the
 # TP1-room check below, which judges whether an opposing zone obstructs TP1.
-SR_3H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_3H_DIRECTIONAL_GATE_ENABLED", "true").strip().lower() == "true"
+SR_4H_DIRECTIONAL_GATE_ENABLED = os.environ.get("SR_4H_DIRECTIONAL_GATE_ENABLED", "true").strip().lower() == "true"
 
-# Opposing-zone/TP1-room check, sourced from the same 3H Futures snapshot.
+# Opposing-zone/TP1-room check, sourced from the same 4H Futures snapshot.
 AJAY_SR_ROOM_ENABLED = os.environ.get("AJAY_SR_ROOM_ENABLED", "false").lower() == "true"
 AJAY_SR_ROOM_MODE = os.environ.get("AJAY_SR_ROOM_MODE", "shadow").strip().lower()
 if AJAY_SR_ROOM_MODE not in {"off", "shadow", "enforce"}:
@@ -2384,7 +2384,7 @@ def load_pre_order_drift_failure_counts(path: Path, terminal_ids: set[str] | Non
 def _should_load_sr_data_failure_counts() -> bool:
     """Whether an enabled S/R gate can reject events for unavailable data."""
     return bool(
-        SR_3H_DIRECTIONAL_GATE_ENABLED
+        SR_4H_DIRECTIONAL_GATE_ENABLED
         or (AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE != "off")
     )
 
@@ -2847,10 +2847,10 @@ _CONTINUATION_AFTER_SOURCE_CONFIRMATION_ENGINES = {
     "VOLATILITY_SQUEEZE", "BREAKOUT_MOMENTUM",
 }
 
-# When the 3H Demand/Supply gate is enabled, these 1H reversal/structure events
+# When the 4H Demand/Supply gate is enabled, these 1H reversal/structure events
 # defer their direction check to that gate instead of requiring same-side 4H EMA.
 # With the gate disabled they return to the normal causal 4H strategy-context check.
-_1H_REVERSAL_ENGINES_DEFERRED_TO_3H_SR = {
+_1H_REVERSAL_ENGINES_DEFERRED_TO_4H_SR = {
     "SFP", "LIQUIDITY_SWEEP", "BREAKER_BLOCK", "CRT",
 }
 
@@ -2865,14 +2865,14 @@ def _event_uses_15m_retest(ev: dict[str, Any], *, trigger_required: bool = True)
     return engine not in _CONTINUATION_AFTER_SOURCE_CONFIRMATION_ENGINES
 
 
-def _defer_1h_reversal_to_3h_sr(ev: dict[str, Any]) -> bool:
+def _defer_1h_reversal_to_4h_sr(ev: dict[str, Any]) -> bool:
     timeframe = str(ev.get("timeframe") or "").strip().lower()
     fact = ev.get("event_fact") if isinstance(ev.get("event_fact"), dict) else {}
     engine = str(fact.get("engine") or "").strip().upper()
     return bool(
-        SR_3H_DIRECTIONAL_GATE_ENABLED
+        SR_4H_DIRECTIONAL_GATE_ENABLED
         and timeframe == "1h"
-        and engine in _1H_REVERSAL_ENGINES_DEFERRED_TO_3H_SR
+        and engine in _1H_REVERSAL_ENGINES_DEFERRED_TO_4H_SR
     )
 
 
@@ -3305,7 +3305,7 @@ def _resolve_opportunity_conflicts(
     return executable + shadow_divergences, rejected
 
 
-_RETRYABLE_SR_3H_REJECTION_REASONS = {
+_RETRYABLE_SR_4H_REJECTION_REASONS = {
     # These describe the current market snapshot, not permanent invalidity of
     # the originating event. A later fresh cycle may have a new/closer zone.
     "NO_VALID_DEMAND_OR_SUPPLY_ZONE",
@@ -3315,8 +3315,8 @@ _RETRYABLE_SR_3H_REJECTION_REASONS = {
 }
 
 
-def _sr_3h_rejection_is_retryable(reason: Any) -> bool:
-    return str(reason or "").strip().upper() in _RETRYABLE_SR_3H_REJECTION_REASONS
+def _sr_4h_rejection_is_retryable(reason: Any) -> bool:
+    return str(reason or "").strip().upper() in _RETRYABLE_SR_4H_REJECTION_REASONS
 
 
 _RETRYABLE_SR_ROOM_REJECTION_REASONS = {
@@ -3336,7 +3336,7 @@ def prefilter_opposite_directions_by_sr(
     price_getter: Any,
     evaluator: Any,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Filter true LONG/SHORT conflicts using one 3H Futures snapshot per symbol.
+    """Filter true LONG/SHORT conflicts using one 4H Futures snapshot per symbol.
 
     Fetch/evaluation errors are explicitly deferred, not treated as a rejection;
     the mandatory independent pre-order gate remains responsible for fail-closed
@@ -3607,7 +3607,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
     is_squeeze = _is_squeeze_event(ev_type)
 
     if is_squeeze:
-        # Squeeze entries use the same 0.55R / 1.35R execution ladder.
+        # Squeeze entries use the same 2% / 8% execution ladder.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(SQUEEZE_TP_RR, SQUEEZE_TP_FRACTIONS), start=1)
@@ -3615,7 +3615,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
         planned_weighted_rr = SQUEEZE_PLANNED_WEIGHTED_RR
         target_rr = SQUEEZE_TP_RR[-1]
     else:
-        # Normal: TP1 at 0.55R, final TP2 at 1.35R.
+        # Normal: TP1 at 2%, final TP2 at 8%.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS), start=1)
@@ -5834,12 +5834,12 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             "execution_quality": {"signal_to_pre_order_drift_pct": pre_order_drift, "trigger_to_pre_order_drift_pct": trigger_live_drift, "pre_order_price": live_reference, "drift_limit_pct": drift_limit},
         }
 
-    # Optional final 3H Binance Futures Demand/Supply direction check. When
+    # Optional final 4H Binance Futures Demand/Supply direction check. When
     # disabled, no production S/R snapshot or directional-zone evaluation is
     # performed here. BingX remains the execution venue.
     sr_result: dict[str, Any] | None = None
     sr_snapshot: dict[str, Any] | None = None
-    if SR_3H_DIRECTIONAL_GATE_ENABLED:
+    if SR_4H_DIRECTIONAL_GATE_ENABLED:
         try:
             sr_snapshot = get_cached_sr_snapshot(symbol)
             sr_futures_price = get_futures_current_price(symbol, snapshot=sr_snapshot)
@@ -5850,7 +5850,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             )
         except SRSymbolUnavailableError as exc:
             record_action({
-                "record_type": "SR_3H_DIRECTIONAL_GATE",
+                "record_type": "SR_4H_DIRECTIONAL_GATE",
                 "event_id": event_id, "symbol": symbol, "direction": direction,
                 "event_type": event_type_for_risk,
                 "decision": "BLOCKED", "reason": "SR_SYMBOL_UNAVAILABLE",
@@ -5859,45 +5859,45 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             return {"status": "SR_SYMBOL_UNAVAILABLE", "mode": EXECUTION_MODE, "order_id": None, "position": {}, "error": str(exc)}
         except Exception as exc:
             record_action({
-                "record_type": "SR_3H_DIRECTIONAL_GATE",
+                "record_type": "SR_4H_DIRECTIONAL_GATE",
                 "event_id": event_id, "symbol": symbol, "direction": direction,
                 "event_type": event_type_for_risk,
-                "decision": "BLOCKED", "reason": "SR_3H_DATA_UNAVAILABLE",
+                "decision": "BLOCKED", "reason": "SR_4H_DATA_UNAVAILABLE",
                 "error": str(exc), "ts": int(time.time() * 1000),
             })
-            log.warning("[SR_3H] %s %s blocked: 3H Futures S/R or current Futures price unavailable: %s", direction, symbol, exc)
+            log.warning("[SR_4H] %s %s blocked: 4H Futures S/R or current Futures price unavailable: %s", direction, symbol, exc)
             return {"status": "SR_DATA_UNAVAILABLE", "mode": EXECUTION_MODE, "order_id": None, "position": {}, "error": str(exc)}
 
-        setup["sr_3h_directional_context"] = sr_direction_result
+        setup["sr_4h_directional_context"] = sr_direction_result
         record_action({
-            "record_type": "SR_3H_DIRECTIONAL_GATE",
+            "record_type": "SR_4H_DIRECTIONAL_GATE",
             "event_id": event_id, "symbol": symbol, "direction": direction,
             "event_type": event_type_for_risk,
             "decision": "BLOCKED" if sr_direction_result.get("reject") else "ALLOWED",
             "reason": sr_direction_result.get("reject_reason"),
-            "sr_3h": sr_direction_result,
+            "sr_4h": sr_direction_result,
             "ts": int(time.time() * 1000),
         })
         if sr_direction_result.get("reject"):
             log.info(
-                "[SR_3H] %s %s entry rejected: reason=%s zone=%s allowed=%s distance_pct=%s max_pct=%.4f",
+                "[SR_4H] %s %s entry rejected: reason=%s zone=%s allowed=%s distance_pct=%s max_pct=%.4f",
                 direction, symbol, sr_direction_result.get("reject_reason"),
                 sr_direction_result.get("zone_type"), sr_direction_result.get("allowed_direction"),
                 sr_direction_result.get("distance_pct"), SR_DIRECTIONAL_MAX_DISTANCE_PCT,
             )
             return {
-                "status": "SR_3H_DIRECTIONAL_REJECTED", "mode": EXECUTION_MODE,
+                "status": "SR_4H_DIRECTIONAL_REJECTED", "mode": EXECUTION_MODE,
                 "order_id": None, "position": {},
-                "error": str(sr_direction_result.get("reject_reason") or "SR_3H_DIRECTIONAL_REJECTED"),
-                "sr_3h": sr_direction_result,
+                "error": str(sr_direction_result.get("reject_reason") or "SR_4H_DIRECTIONAL_REJECTED"),
+                "sr_4h": sr_direction_result,
             }
         log.info(
-            "[SR_3H] %s %s allowed: %s zone distance=%.4f%% (limit %.4f%%)",
+            "[SR_4H] %s %s allowed: %s zone distance=%.4f%% (limit %.4f%%)",
             direction, symbol, sr_direction_result.get("zone_type"),
             float(sr_direction_result.get("distance_pct", 0.0)), SR_DIRECTIONAL_MAX_DISTANCE_PCT,
         )
 
-    # TP1-room check. It reuses the 3H snapshot when available; otherwise it
+    # TP1-room check. It reuses the 4H snapshot when available; otherwise it
     # fetches the same cached Futures snapshot without using another timeframe.
     if AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE != "off":
         # Required production mode fails closed on missing S/R data; shadow or
@@ -6317,7 +6317,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         # Re-evaluate once on the confirmed average fill so a materially different
         # fill price cannot make TP1 unreachable. The TP ladder itself is never
         # mutated by this S/R check.
-        # This uses the already-fetched closed-1H snapshot, so it adds no network call.
+        # This uses the already-fetched closed-4H snapshot, so it adds no network call.
         if (
             AJAY_SR_ROOM_MODE == "enforce"
             and sr_snapshot is not None
@@ -7328,14 +7328,14 @@ def main() -> None:
             htf_context: dict[str, Any] = {}
             requires_div_context = ("REGULAR_" in event_type or "HIDDEN_" in event_type) and (tf == "4h" or REQUIRE_4H_CONTEXT_FOR_1H)
             requires_strategy_context = bool(ev.get("event_fact", {}).get("requires_htf_context")) and not requires_div_context
-            defer_strategy_context_to_sr = requires_strategy_context and _defer_1h_reversal_to_3h_sr(ev)
+            defer_strategy_context_to_sr = requires_strategy_context and _defer_1h_reversal_to_4h_sr(ev)
             if defer_strategy_context_to_sr:
-                ev.setdefault("event_fact", {})["strategy_htf_context_policy"] = "DEFERRED_TO_MANDATORY_3H_DEMAND_SUPPLY"
+                ev.setdefault("event_fact", {})["strategy_htf_context_policy"] = "DEFERRED_TO_MANDATORY_4H_DEMAND_SUPPLY"
                 record_action({
                     "record_type": "STRATEGY_HTF_CONTEXT_DEFERRED",
                     "event_id": ev.get("event_id"), "symbol": symbol, "direction": direction,
                     "event_type": event_type, "timeframe": tf,
-                    "reason": "1H_STRUCTURE_REVERSAL_CONFIRMED; FINAL_DIRECTION_CHECK_USES_3H_DEMAND_SUPPLY",
+                    "reason": "1H_STRUCTURE_REVERSAL_CONFIRMED; FINAL_DIRECTION_CHECK_USES_4H_DEMAND_SUPPLY",
                     "ts": int(time.time() * 1000),
                 })
                 requires_strategy_context = False
@@ -7938,10 +7938,10 @@ def main() -> None:
         tf = str(opp.get("event", {}).get("timeframe", "1h")).lower()
         _tf_stats(stats, tf)["valid_signals"] += 1
     # When enabled, compare both sides of symbol conflicts against one shared
-    # cached 3H Futures snapshot before score ranking. Otherwise ordinary score
+    # cached 4H Futures snapshot before score ranking. Otherwise ordinary score
     # conflict resolution applies without S/R-zone filtering.
     sr_prefilter_deferred_symbols: set[str] = set()
-    if SR_3H_DIRECTIONAL_GATE_ENABLED:
+    if SR_4H_DIRECTIONAL_GATE_ENABLED:
         opportunities, sr_prefilter_decisions = prefilter_opposite_directions_by_sr(
             opportunities, snapshot_getter=get_cached_sr_snapshot,
             price_getter=get_futures_current_price, evaluator=evaluate_sr_directional_zone,
@@ -7978,12 +7978,12 @@ def main() -> None:
                     candidate_id=candidate_id, event_id=event_id or None, symbol=symbol,
                     direction=direction, event_type=event_type, timeframe=timeframe,
                     stage="SR_DIRECTION_PREFILTER", decision="PASSED",
-                    reason="DIRECTION_ALLOWED_BY_3H_DEMAND_SUPPLY",
+                    reason="DIRECTION_ALLOWED_BY_4H_DEMAND_SUPPLY",
                     sr_gate=_journal_safe(gate_result), evaluation_ts=now_ms,
                 )
             else:
                 reason = str(gate_result.get("reject_reason") or "SR_DIRECTION_REJECTED")
-                retryable_sr_reject = _sr_3h_rejection_is_retryable(reason)
+                retryable_sr_reject = _sr_4h_rejection_is_retryable(reason)
                 _record_candidate_decision(
                     candidate_id=candidate_id, event_id=event_id or None, symbol=symbol,
                     direction=direction, event_type=event_type, timeframe=timeframe,
@@ -7992,7 +7992,7 @@ def main() -> None:
                     terminal=not retryable_sr_reject, retryable=retryable_sr_reject,
                 )
                 record_action({
-                    "record_type": "SR_3H_DIRECTIONAL_PREFILTER", "event_id": event_id or None,
+                    "record_type": "SR_4H_DIRECTIONAL_PREFILTER", "event_id": event_id or None,
                     "symbol": symbol, "direction": direction, "decision": "BLOCKED",
                     "reason": reason, "sr_gate": _journal_safe(gate_result), "ts": now_ms,
                 })
@@ -8002,7 +8002,7 @@ def main() -> None:
                     record_trade({
                         "record_type": "EVENT_TERMINAL", "event_id": event_id,
                         "symbol": symbol, "direction": direction, "event_type": event_type,
-                        "reason": f"SR_3H_DIRECTION_PREFILTER:{reason}", "ts": now_ms,
+                        "reason": f"SR_4H_DIRECTION_PREFILTER:{reason}", "ts": now_ms,
                     })
                 stats["sr_direction_prefilter_rejected"] = int(stats.get("sr_direction_prefilter_rejected", 0) or 0) + 1
 
@@ -8292,15 +8292,15 @@ def main() -> None:
                         "[EXECUTION] %s (%s) post-fill protection setup was invalid but rollback was verified; terminalizing event %s.",
                         symbol, direction, event_id,
                     )
-                elif status_now == "SR_3H_DIRECTIONAL_REJECTED":
-                    sr_reject_reason = str(execution_result.get("error") or "SR_3H_DIRECTIONAL_REJECTED")
+                elif status_now == "SR_4H_DIRECTIONAL_REJECTED":
+                    sr_reject_reason = str(execution_result.get("error") or "SR_4H_DIRECTIONAL_REJECTED")
                     # The gate evaluates a changing market snapshot. These
                     # reasons are cycle-local vetoes; retain the event for a
                     # later fresh evaluation while its normal age limit holds.
-                    if not _sr_3h_rejection_is_retryable(sr_reject_reason):
-                        terminal_reason = "SR_3H_DIRECTIONAL_REJECTED"
-                    stats["rejected_sr_3h_direction"] = stats.get("rejected_sr_3h_direction", 0) + 1
-                    log.info("[SR_3H] %s (%s) rejected by enabled 3H Demand/Supply direction gate: %s (retryable=%s)", symbol, direction, sr_reject_reason, _sr_3h_rejection_is_retryable(sr_reject_reason))
+                    if not _sr_4h_rejection_is_retryable(sr_reject_reason):
+                        terminal_reason = "SR_4H_DIRECTIONAL_REJECTED"
+                    stats["rejected_sr_4h_direction"] = stats.get("rejected_sr_4h_direction", 0) + 1
+                    log.info("[SR_4H] %s (%s) rejected by enabled 4H Demand/Supply direction gate: %s (retryable=%s)", symbol, direction, sr_reject_reason, _sr_4h_rejection_is_retryable(sr_reject_reason))
                 elif status_now == "SR_SYMBOL_UNAVAILABLE":
                     terminal_reason = "SR_SYMBOL_UNAVAILABLE"
                     stats["rejected_sr_symbol"] = stats.get("rejected_sr_symbol", 0) + 1

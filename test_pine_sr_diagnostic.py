@@ -18,6 +18,7 @@ def test_format_pine_price_preserves_raw_level_without_exchange_tick_rounding():
 def _state():
     return {
         "source_symbol": "BTCUSDT",
+        "timeframe": "4h",
         "history_to_keep": 20,
         "active_zones": [
             {"kind": "H", "top": 81800.0, "bottom": 81629.8, "center": 81714.9},
@@ -49,7 +50,7 @@ def test_main_prints_only_levels_and_all_zones_sorted_high_to_low(monkeypatch, c
     monkeypatch.setattr(diagnostic, "get_cached_sr_snapshot", get_snapshot)
 
     assert diagnostic.main() == 0
-    assert snapshot_calls == [("BTCUSDT.P", diagnostic.DIAGNOSTIC_SOURCE_1H_LIMIT, True)]
+    assert snapshot_calls == [("BTCUSDT.P", diagnostic.DIAGNOSTIC_SOURCE_4H_LIMIT, True)]
     output = capsys.readouterr().out.splitlines()
     zone_lines = output
     levels = [
@@ -107,10 +108,10 @@ def test_diagnostic_workflow_displays_to_logs_and_does_not_save_artifacts():
     assert "Display Pine SR zones (highest to lowest)" in diagnostic_workflow
     assert 'print(json.dumps' not in diagnostic_workflow
     assert 'wireproxy" --version' not in diagnostic_workflow
-    assert 'AJAY_SR_KLINE_LIMIT_1H: "1500"' in diagnostic_workflow
+    assert 'AJAY_SR_KLINE_LIMIT_4H: "500"' in diagnostic_workflow
     assert 'AJAY_SR_ROOM_ENABLED' not in diagnostic_workflow
     assert 'AJAY_SR_ENTRY_BUFFER_PCT' not in diagnostic_workflow
-    assert 'AJAY_SR_KLINE_LIMIT_1H: "1000"' in engine_workflow
+    assert 'AJAY_SR_KLINE_LIMIT_4H: "500"' in engine_workflow
     assert "WIREGUARD_CONF: ${{ secrets.WIREGUARD_CONF }}" in diagnostic_workflow
     helper = Path("scripts/start_wireproxy_failover.sh").read_text(encoding="utf-8")
     assert "BINANCE_VPN_ENABLED=true" in helper
