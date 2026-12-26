@@ -542,9 +542,17 @@ def _pending_exit_fill_evidence(
             if migrated_baseline is None:
                 continue
             recorded_qty = float(migrated_baseline)
-        order_status = str(order.get("order_status") or "").upper()
+        order_status = str(order.get("order_status") or "").strip().upper()
+        # REST and WebSocket spell these two states differently. get_order()
+        # normalizes REST responses, but keep this evidence boundary tolerant of
+        # direct adapters/test doubles that expose the raw REST enum.
+        order_status = {
+            "PARTIALLYFILLED": "PARTIALLY_FILLED",
+            "CANCELLED": "CANCELED",
+            "FAILED": "REJECTED",
+        }.get(order_status, order_status)
         allowed_statuses = {
-            "PARTIALLY_FILLED", "FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED",
+            "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED",
         } if source.startswith("TP:") else {"FILLED"}
         if order_status not in allowed_statuses:
             continue

@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
+from event_engine.version import APP_VERSION
 from event_engine.bingx import (
     get_position_directional,
     get_order,
@@ -2579,6 +2580,121 @@ def _get_order_vwap_from_actual_fills(
     return price, "FILL_HISTORY_VWAP"
 
 
+
+def _incremental_vwap_from_actual_fill_rows(
+    rows: Any,
+    order_id: str,
+    direction: str,
+    start_ts: int,
+    end_ts: int,
+    previous_qty: float,
+    executed_qty: float,
+) -> tuple[float | None, float | None]:
+    """Return exact VWAP for the newly observed quantity and cumulative notional.
+
+    Fill rows are sorted by exchange timestamp and unique fill id. If the previous
+    cumulative quantity ends inside a fill row, that row is split proportionally;
+    this is valid because a single fill row has one execution price.
+    """
+    if not isinstance(rows, list) or not rows:
+        return None, None
+    wanted_id = str(order_id)
+    wanted_side = str(direction).upper()
+    normalized = []
+    seen_ids = set()
+    for fill in rows:
+        if not isinstance(fill, dict):
+            return None, None
+        row_order = str(fill.get("order_id") or fill.get("orderId") or fill.get("orderID") or "")
+        fill_id = str(
+            fill.get("trade_id") or fill.get("tradeId") or fill.get("tradeID")
+            or fill.get("fill_id") or fill.get("fillId") or fill.get("id") or ""
+        ).strip()
+        if row_order != wanted_id or not fill_id or fill_id in seen_ids:
+            return None, None
+        seen_ids.add(fill_id)
+        pos_side = str(fill.get("position_side") or fill.get("positionSide") or "").upper()
+        if pos_side and pos_side not in {wanted_side, "BOTH"}:
+            return None, None
+        expected_fill_side = "SELL" if wanted_side == "LONG" else "BUY" if wanted_side == "SHORT" else None
+        actual_fill_side = str(fill.get("side") or fill.get("tradeSide") or "").upper()
+        if expected_fill_side is None or actual_fill_side != expected_fill_side:
+            return None, None
+        price = _safe_float(fill.get("price"), 0.0)
+        qty = abs(_safe_float(fill.get("qty", fill.get("executedQty", fill.get("vol"))), 0.0))
+        timestamp = int(_safe_float(fill.get("time", fill.get("timestamp")), 0.0))
+        if 0 < timestamp < 100_000_000_000:
+            timestamp *= 1000
+        if price <= 0 or qty <= 0 or timestamp < start_ts or timestamp > end_ts:
+            return None, None
+        if not math.isfinite(price * qty):
+            return None, None
+        normalized.append((timestamp, fill_id, price, qty))
+    normalized.sort(key=lambda row: (row[0], row[1]))
+    total_qty = sum(row[3] for row in normalized)
+    total_notional = sum(row[2] * row[3] for row in normalized)
+    tolerance = max(1e-8, executed_qty * 1e-6)
+    if abs(total_qty - executed_qty) > tolerance or previous_qty < 0 or previous_qty >= executed_qty:
+        return None, None
+
+    skip_qty = previous_qty
+    delta_qty = 0.0
+    delta_notional = 0.0
+    for _ts, _fill_id, price, qty in normalized:
+        prior_part = min(skip_qty, qty)
+        skip_qty -= prior_part
+        new_part = qty - prior_part
+        if new_part > 0:
+            delta_qty += new_part
+            delta_notional += new_part * price
+    expected_delta = executed_qty - previous_qty
+    if abs(delta_qty - expected_delta) > max(1e-8, expected_delta * 1e-6):
+        return None, None
+    incremental_vwap = delta_notional / delta_qty if delta_qty > 0 else 0.0
+    if not math.isfinite(incremental_vwap) or incremental_vwap <= 0:
+        return None, None
+    return incremental_vwap, total_notional
+
+
+def _get_order_incremental_vwap_from_actual_fills(
+    symbol: str, direction: str, order_id: str, entry_ts: int,
+    previous_qty: float, executed_qty: float, raw_order: dict | None = None,
+) -> tuple[float | None, float | None, str]:
+    if not order_id or not math.isfinite(executed_qty) or executed_qty <= previous_qty or previous_qty < 0:
+        return None, None, "invalid_order_or_execution_delta"
+    now_ms = int(time.time() * 1000)
+    normalized_entry_ts = int(_safe_float(entry_ts, 0.0))
+    if normalized_entry_ts and normalized_entry_ts < 100_000_000_000:
+        normalized_entry_ts *= 1000
+    start_ts = max(now_ms - 6 * 24 * 60 * 60 * 1000, normalized_entry_ts - 60_000 if normalized_entry_ts > 0 else 1)
+    end_ts = now_ms + 60_000
+    if isinstance(raw_order, dict):
+        embedded = next((raw_order.get(key) for key in ("fills", "fill_orders", "fillOrders", "trade_list", "tradeList") if isinstance(raw_order.get(key), list)), None)
+        if embedded is not None:
+            price, notional = _incremental_vwap_from_actual_fill_rows(
+                embedded, str(order_id), direction, start_ts, end_ts, previous_qty, executed_qty,
+            )
+            if price is not None:
+                return price, notional, "ORDER_EMBEDDED_INCREMENTAL_FILLS"
+    try:
+        response = get_fill_history(
+            symbol, start_ts, end_ts, order_id=str(order_id),
+            page_index=1, page_size=1000, timeout_sec=5.0,
+        )
+    except Exception as exc:
+        return None, None, f"fill_history_exception:{type(exc).__name__}"
+    if not isinstance(response, dict) or str(response.get("status", "")).lower() != "ok":
+        detail = response.get("error", "invalid_response") if isinstance(response, dict) else "invalid_response"
+        return None, None, f"fill_history_unavailable:{str(detail)[:120]}"
+    if response.get("has_more") is True:
+        return None, None, "fill_history_truncated"
+    price, notional = _incremental_vwap_from_actual_fill_rows(
+        response.get("fills"), str(order_id), direction, start_ts, end_ts, previous_qty, executed_qty,
+    )
+    if price is None:
+        return None, None, "fill_history_rows_not_exact_complete_match"
+    return price, notional, "FILL_HISTORY_INCREMENTAL_VWAP"
+
 def _get_filled_sl_from_trade(symbol: str, trade: dict) -> tuple[float | None, str | None]:
     """Recover actual stop execution price, never the trigger price.
 
@@ -3891,6 +4007,12 @@ def update_active_trades() -> None:
                 for k, v in (raw_filled_by_order.items() if isinstance(raw_filled_by_order, dict) else [])
                 if str(k).strip()
             }
+            raw_filled_notional_by_order = trade.get("tp_filled_notional_by_order")
+            filled_notional_by_order = {
+                str(k): _safe_float(v, 0.0)
+                for k, v in (raw_filled_notional_by_order.items() if isinstance(raw_filled_notional_by_order, dict) else [])
+                if str(k).strip() and _safe_float(v, 0.0) > 0
+            }
             ledger_schema = int(_safe_float(trade.get("tp_fill_ledger_schema_version"), 0.0))
             realized_qty = float(max(Decimal("0"), _quantity_decimal(trade.get("realized_pnl_qty", 0.0), quantity_precision)))
             realized_weighted = _safe_float(trade.get("realized_pnl_weighted_sum", 0.0))
@@ -4245,20 +4367,42 @@ def update_active_trades() -> None:
                         hit_legs.add(leg)
                     continue
 
-                exec_price = _safe_float(order_info.get("avg_price"), 0.0)
-                price_source = "ORDER_AVG_PRICE"
-                if exec_price <= 0:
-                    # For a first fill, recover the actual VWAP from exact order
-                    # fill rows. Do not promote trigger/stop prices to executions.
-                    # For a later cumulative fill, no incremental VWAP is safe
-                    # without previously persisted per-fill notional/identities.
-                    if previous_qty <= 1e-12:
+                cumulative_avg_price = _safe_float(order_info.get("avg_price"), 0.0)
+                cumulative_notional = (
+                    cumulative_avg_price * executed_qty
+                    if math.isfinite(cumulative_avg_price) and cumulative_avg_price > 0
+                    else None
+                )
+                exec_price = None
+                price_source = "incremental_fill_vwap_unavailable"
+                if previous_qty <= 1e-12:
+                    if cumulative_notional is not None:
+                        exec_price = cumulative_avg_price
+                        price_source = "ORDER_CUMULATIVE_AVG_PRICE"
+                    else:
                         exec_price, price_source = _get_order_vwap_from_actual_fills(
                             symbol, direction, str(order_id), entry_ts, executed_qty,
                             order_info.get("raw_order") if isinstance(order_info.get("raw_order"), dict) else None,
                         )
-                    else:
-                        price_source = "incremental_fill_vwap_unavailable"
+                        if exec_price is not None:
+                            cumulative_notional = exec_price * executed_qty
+                else:
+                    # Prefer exact fill rows for the incremental VWAP. If the
+                    # exchange history is temporarily unavailable, use the
+                    # persisted cumulative-notional delta as a bounded fallback.
+                    exec_price, recovered_notional, price_source = _get_order_incremental_vwap_from_actual_fills(
+                        symbol, direction, str(order_id), entry_ts, previous_qty, executed_qty,
+                        order_info.get("raw_order") if isinstance(order_info.get("raw_order"), dict) else None,
+                    )
+                    if recovered_notional is not None:
+                        cumulative_notional = recovered_notional
+                    if exec_price is None:
+                        previous_notional = filled_notional_by_order.get(order_key)
+                        if cumulative_notional is not None and previous_notional is not None:
+                            delta_notional = cumulative_notional - previous_notional
+                            if math.isfinite(delta_notional) and delta_notional > 0:
+                                exec_price = delta_notional / delta_qty
+                                price_source = "ORDER_CUMULATIVE_NOTIONAL_DELTA"
                 if exec_price is None or not math.isfinite(exec_price) or exec_price <= 0:
                     log.warning(
                         "[TRACKER_TP] %s %s %s has no safe actual execution price; "
@@ -4280,6 +4424,8 @@ def update_active_trades() -> None:
                 realized_qty = float(_quantity_decimal(realized_qty, quantity_precision) + delta_qty_decimal)
                 realized_weighted += delta_qty * pnl_tp
                 filled_by_order[order_key] = float(max(previous_qty_decimal, executed_qty_decimal))
+                if cumulative_notional is not None and math.isfinite(cumulative_notional) and cumulative_notional > 0:
+                    filled_notional_by_order[order_key] = float(cumulative_notional)
                 filled_by_leg[leg] = float(
                     _quantity_decimal(filled_by_leg.get(leg, 0.0), quantity_precision) + delta_qty_decimal
                 )
@@ -4374,6 +4520,7 @@ def update_active_trades() -> None:
             trade["hit_legs"] = sorted(hit_legs)
             trade["tp_filled_qty"] = filled_by_leg
             trade["tp_filled_qty_by_order"] = filled_by_order
+            trade["tp_filled_notional_by_order"] = filled_notional_by_order
             expected_tp_order_ids = {
                 str(item.get("order_id") or "").strip()
                 for item in trade.get("tp_orders", [])
@@ -4584,6 +4731,7 @@ def update_active_trades() -> None:
             if not close_journal_persisted:
                 close_journal_record = {
                         "record_type": "TRADE_CLOSE",
+                        "app_version": APP_VERSION,
                         "trade_id": trade.get("trade_id") or ("TR_" + hashlib.sha256(str(event_id).encode("utf-8")).hexdigest()[:24].upper()),
                         "event_id": event_id,
                         "symbol": symbol,

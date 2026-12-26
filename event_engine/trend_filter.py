@@ -25,15 +25,21 @@ def _clean_closed_frame(
         return pd.DataFrame()
     work["close"] = pd.to_numeric(work["close"], errors="coerce")
     work["close_time"] = pd.to_numeric(work["close_time"], errors="coerce")
-    work = work.dropna(subset=["close", "close_time"]).sort_values("close_time").drop_duplicates("close_time", keep="last")
-    work = work[work["close"] > 0]
+    if not work["close_time"].map(math.isfinite).all():
+        return pd.DataFrame()
     if decision_ts_ms is not None:
         try:
             decision_ts = int(decision_ts_ms)
-        except (TypeError, ValueError):
-            decision_ts = 0
-        if decision_ts > 0:
-            work = work[work["close_time"] <= decision_ts]
+        except (TypeError, ValueError, OverflowError):
+            return pd.DataFrame()
+        if decision_ts <= 0:
+            return pd.DataFrame()
+        work = work[work["close_time"] <= decision_ts]
+    work = work.sort_values("close_time", kind="stable").drop_duplicates("close_time", keep="last")
+    valid = work["close"].map(math.isfinite) & (work["close"] > 0)
+    if not valid.all():
+        last_bad = max(i for i, ok in enumerate(valid) if not ok)
+        work = work.iloc[last_bad + 1:]
     work = work.reset_index(drop=True)
     if interval_ms is not None and len(work) > 1:
         # Indicators and positional returns are bar-count based. Only the
@@ -48,7 +54,8 @@ def _clean_closed_frame(
 def _safe_pct_change(current: float, previous: float) -> float | None:
     if not all(math.isfinite(x) for x in (current, previous)) or previous <= 0:
         return None
-    return (current - previous) / previous * 100.0
+    value = (current - previous) / previous * 100.0
+    return value if math.isfinite(value) else None
 
 
 def _snapshot_frame(df: pd.DataFrame, *, ema_periods: tuple[int, ...], slope_lookback: int, return_lookback: int) -> dict[str, Any]:
@@ -73,7 +80,7 @@ def _snapshot_frame(df: pd.DataFrame, *, ema_periods: tuple[int, ...], slope_loo
     for period in (20, 50, 200):
         series = ema.get(period)
         value = series.iloc[-1] if series is not None else float("nan")
-        out[f"ema{period}"] = float(value) if pd.notna(value) else None
+        out[f"ema{period}"] = float(value) if pd.notna(value) and math.isfinite(value) else None
     slope_idx = len(df) - 1 - int(slope_lookback)
     ema50 = ema[50]
     if slope_idx >= 0 and pd.notna(ema50.iloc[-1]) and pd.notna(ema50.iloc[slope_idx]) and float(ema50.iloc[slope_idx]) > 0:
@@ -81,6 +88,9 @@ def _snapshot_frame(df: pd.DataFrame, *, ema_periods: tuple[int, ...], slope_loo
     return_idx = len(df) - 1 - int(return_lookback)
     if return_idx >= 0:
         out["return_pct"] = _safe_pct_change(float(close.iloc[-1]), float(close.iloc[return_idx]))
+    for key in ("close", "ema50_slope_pct", "return_pct"):
+        if out[key] is not None and not math.isfinite(out[key]):
+            out[key] = None
     return out
 
 
@@ -142,7 +152,10 @@ def evaluate_trend_filter(
     d = str(direction or "").upper()
     symbol_u = str(symbol or "").upper()
     event_u = str(event_type or "").upper()
-    decision_ts = int(decision_ts_ms or 0)
+    try:
+        decision_ts = int(decision_ts_ms or 0)
+    except (TypeError, ValueError, OverflowError):
+        decision_ts = 0
     mode_norm = str(mode or "shadow").strip().lower()
     if mode_norm not in {"shadow", "enforce"}:
         mode_norm = "shadow"

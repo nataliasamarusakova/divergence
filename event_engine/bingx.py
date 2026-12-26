@@ -1394,6 +1394,20 @@ def _first_nonnegative_order_value(order: dict, keys: tuple[str, ...] | list[str
     return Decimal("0") if saw_zero else None
 
 
+def _normalize_bingx_order_status(value: Any) -> str:
+    """Normalize documented BingX REST order states to internal spellings.
+
+    REST uses PARTIALLYFILLED/CANCELLED, while the account WebSocket uses
+    PARTIALLY_FILLED/CANCELED. FAILED is a terminal REST failure.
+    """
+    status = str(value or "").strip().upper()
+    return {
+        "PARTIALLYFILLED": "PARTIALLY_FILLED",
+        "CANCELLED": "CANCELED",
+        "FAILED": "REJECTED",
+    }.get(status, status)
+
+
 def _query_order(
     symbol: str, *, order_id: str | int | None = None, client_order_id: str | None = None,
     timeout_sec: float | None = None,
@@ -1479,7 +1493,8 @@ def _query_order(
     return {
         "status": "ok",
         "order_id": str(order.get("orderId") or order.get("orderID") or order_id or ""),
-        "order_status": str(order.get("status", "")).upper(),
+        "order_status": _normalize_bingx_order_status(order.get("status")),
+        "exchange_order_status": str(order.get("status", "")).strip().upper(),
         "avg_price": avg_price,
         "trigger_price": trigger_price,
         "executed_qty": executed_qty,
@@ -2217,8 +2232,8 @@ def _resolve_submitted_market_entry_order(
             "resolved_client_order_id": queried_client_order_id, "order_lookup": queried,
         }
 
-    terminal_states = {"FILLED", "CANCELED", "EXPIRED", "REJECTED"}
-    active_states = {"NEW", "PENDING", "PARTIALLY_FILLED"}
+    terminal_states = {"FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
+    active_states = {"NEW", "PENDING", "PARTIALLY_FILLED", "PARTIALLYFILLED"}
     order_status = str(queried.get("order_status") or "").strip().upper()
     raw_executed_qty = queried.get("executed_qty")
     try:
@@ -2311,7 +2326,7 @@ def _resolve_submitted_market_entry_order(
                 "order_status": order_status, "order_lookup": queried,
                 "position_snapshot": position_snapshot,
             }
-        if order_status in {"CANCELED", "EXPIRED", "REJECTED"}:
+        if order_status in {"CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}:
             if executed_qty is None:
                 return {
                     "resolution": "unknown",
@@ -2838,8 +2853,8 @@ def emergency_close_position(
         """
         latest = dict(order_info) if isinstance(order_info, dict) else {}
         status = str(latest.get("order_status") or "").strip().upper()
-        terminal_states = {"FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}
-        active_states = {"NEW", "PENDING", "PARTIALLY_FILLED"}
+        terminal_states = {"FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
+        active_states = {"NEW", "PENDING", "PARTIALLY_FILLED", "PARTIALLYFILLED"}
         if status in terminal_states:
             return latest, None
         if status not in active_states:
@@ -2886,7 +2901,7 @@ def emergency_close_position(
         if executed_qty is None or not math.isfinite(executed_qty) or executed_qty < 0:
             return {"status": "unknown", "error": "terminal_close_order_missing_trustworthy_executed_qty"}
 
-        cancel_terminal = order_status in {"CANCELED", "CANCELLED", "EXPIRED"}
+        cancel_terminal = order_status in {"CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
         if order_status == "FILLED" and executed_qty <= 1e-12:
             return {
                 "status": "unknown",
@@ -3684,9 +3699,16 @@ def _normalize_tp_levels(tp_levels: list) -> list[dict]:
         x["close_fraction"] /= total
     return normalized
 
-def _tp_leg_from_order(order: dict, expected_leg: str, expected_price: float, price_precision: int, trade_id: str | None = None) -> bool:
+def _tp_leg_from_order(
+    order: dict, expected_leg: str, expected_price: float, price_precision: int,
+    trade_id: str | None = None, *, direction: str,
+) -> bool:
     order_type = str(order.get("type", "")).upper()
     if order_type not in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
+        return False
+    expected_side = "SELL" if str(direction).upper() == "LONG" else "BUY" if str(direction).upper() == "SHORT" else None
+    actual_side = str(order.get("side") or "").strip().upper()
+    if expected_side is None or actual_side != expected_side:
         return False
 
     try:
@@ -3813,9 +3835,17 @@ def get_live_price(symbol: str) -> float | None:
             # maps the logical symbol to a different active contract, retry it once.
             if attempt == 0:
                 try:
-                    fresh_contract = get_contract(symbol, require_fresh=True)
-                except Exception:
-                    fresh_contract = None
+                    # Refresh separately from lookup so a transport/API failure is
+                    # distinguishable from a successful catalog that omits the symbol.
+                    refresh_contracts()
+                    fresh_contract = get_contract(symbol)
+                except Exception as exc:
+                    log.warning(
+                        "[BINGX] Fresh contract catalog unavailable for %s after 109425: %s; "
+                        "do not quarantine on an unverified catalog",
+                        bx_symbol, type(exc).__name__,
+                    )
+                    return None
                 fresh_symbol = str((fresh_contract or {}).get("symbol", "")).strip().upper()
                 if fresh_symbol and fresh_symbol != bx_symbol:
                     bx_symbol = fresh_symbol
@@ -4336,30 +4366,10 @@ def ensure_directional_protection(
         desired_sl_price = avg_price * (1.0 - stop_loss_pct / 100.0) if direction == "LONG" else avg_price * (1.0 + stop_loss_pct / 100.0)
     valid_existing_sl = None
     for sl in existing_sl:
-        order_type = str(sl.get("type", "")).upper()
-        if order_type not in {"STOP", "STOP_MARKET"}:
-            continue
-        try:
-            sl_price = float(sl.get("stopPrice", 0) or sl.get("price", 0) or 0)
-            sl_qty = float(sl.get("origQty", 0) or sl.get("quantity", 0) or 0)
-        except (TypeError, ValueError):
-            continue
-
-        if sl_price <= 0 or sl_qty <= 0:
-            continue
-
-        is_break_even = _sl_price_matches(desired_sl_price, avg_price) and _sl_price_matches(sl_price, avg_price)
-        protective_side = (sl_price < avg_price) if direction == "LONG" else (sl_price > avg_price)
-        expected_profit_lock = (
-            _sl_price_matches(sl_price, desired_sl_price)
-            and (
-                (direction == "LONG" and avg_price < desired_sl_price <= avg_price * 1.003)
-                or (direction == "SHORT" and avg_price * 0.997 <= desired_sl_price < avg_price)
-            )
-        )
-        if is_break_even or expected_profit_lock:
-            protective_side = True
-        if protective_side and _sl_price_matches(sl_price, desired_sl_price) and _qty_matches_position(sl_qty, position_qty):
+        if _validate_sl_order_for_position(
+            sl, direction, avg_price,
+            expected_price=desired_sl_price, expected_qty=position_qty,
+        ):
             valid_existing_sl = sl
             break
 
@@ -4518,6 +4528,8 @@ def ensure_directional_protection(
         }
 
     tp_results = []
+    market_tp_attempts = []
+    market_tp_unresolved = False
     stale_tp_cancellations = []
     # Covers failures both when replacing a wrong-quantity TP for a desired leg
     # and when removing an unclaimed stale TP after creating desired protection.
@@ -4537,7 +4549,7 @@ def ensure_directional_protection(
             existing_order_id = str(order.get("orderId", ""))
             if existing_order_id and existing_order_id in handled_existing_tp_ids:
                 continue
-            if _tp_leg_from_order(order, leg, tp_price, price_precision, trade_id):
+            if _tp_leg_from_order(order, leg, tp_price, price_precision, trade_id, direction=direction):
                 existing_leg = order
                 break
 
@@ -4609,65 +4621,106 @@ def ensure_directional_protection(
             resp = _post_protection_order_verified(symbol, direction, market_params, client_order_id, max_attempts=2, retry_delay=0.25)
             if resp.get("code") not in (0, "0"):
                 log.error("[BINGX] TP market close failed: %s msg=%s", leg, resp.get("msg"))
-                tp_results.append({"leg": leg, "status": "error", "error": f"code={resp.get('code')} msg={resp.get('msg')}", "protection_state_unknown": bool(resp.get("protection_state_unknown")), "qty": tp_qty, "pnl_pct": pnl_pct})
+                uncertain = bool(resp.get("protection_state_unknown"))
+                market_tp_unresolved = market_tp_unresolved or uncertain
+                if uncertain:
+                    market_tp_attempts.append({"leg": leg, "order_id": None, "unresolved": True, "error": resp.get("msg")})
+                tp_results.append({"leg": leg, "status": "error", "error": f"code={resp.get('code')} msg={resp.get('msg')}", "protection_state_unknown": uncertain, "qty": tp_qty, "pnl_pct": pnl_pct, "immediate_market": True})
             else:
                 order = (resp.get("data") or {}).get("order") or resp.get("data") or {}
                 market_order_id = str(order.get("orderId", "") or "").strip()
                 if not market_order_id:
+                    market_tp_unresolved = True
+                    market_tp_attempts.append({"leg": leg, "order_id": None, "unresolved": True, "error": "market_tp_ack_missing_order_id"})
                     tp_results.append({
-                        "leg": leg, "status": "error",
+                        "leg": leg, "status": "error", "immediate_market": True,
                         "error": "market_tp_ack_missing_order_id",
                         "protection_state_unknown": True, "qty": tp_qty, "pnl_pct": pnl_pct,
                     })
-                    continue
+                    break
                 try:
                     market_state = get_order(symbol, market_order_id)
                 except Exception as exc:
                     market_state = {"status": "error", "error": f"market_tp_order_lookup_exception:{type(exc).__name__}:{exc}"}
-                market_status = str(market_state.get("order_status") or "").upper() if isinstance(market_state, dict) else ""
+                terminal_states = {"FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
+                active_states = {"NEW", "PENDING", "PARTIALLY_FILLED", "PARTIALLYFILLED"}
+                market_status = str(market_state.get("order_status") or "").strip().upper() if isinstance(market_state, dict) else ""
+                # A partially-filled MARKET order may still be live. Cancel and
+                # re-query the same order identity before reading the residual
+                # position or allowing another TP order to be submitted.
+                for cancel_attempt in range(3):
+                    if market_status in terminal_states:
+                        break
+                    if market_status not in active_states:
+                        break
+                    try:
+                        cancel_order(symbol, market_order_id)
+                    except Exception as exc:
+                        log.warning("[BINGX] MARKET TP cancel attempt %s failed for %s: %s", cancel_attempt + 1, market_order_id, type(exc).__name__)
+                    time.sleep(0.2 * (cancel_attempt + 1))
+                    try:
+                        refreshed_market_state = get_order(symbol, market_order_id)
+                    except Exception as exc:
+                        refreshed_market_state = {"status": "error", "error": f"market_tp_terminal_recheck:{type(exc).__name__}"}
+                    if isinstance(refreshed_market_state, dict) and refreshed_market_state.get("status") == "ok":
+                        market_state = refreshed_market_state
+                        market_status = str(market_state.get("order_status") or "").strip().upper()
+                    else:
+                        market_state = refreshed_market_state
+                        market_status = ""
+                terminal_confirmed = market_status in terminal_states
                 try:
                     market_filled_qty = float(market_state.get("executed_qty")) if isinstance(market_state, dict) and market_state.get("executed_qty") is not None else None
                 except (TypeError, ValueError, OverflowError):
                     market_filled_qty = None
+                if market_filled_qty is not None and (not math.isfinite(market_filled_qty) or market_filled_qty < 0):
+                    market_filled_qty = None
                 qty_tolerance = max(1e-10, float(tp_qty) * 1e-6)
                 fully_filled = (
-                    isinstance(market_state, dict)
-                    and market_state.get("status") == "ok"
-                    and market_status == "FILLED"
+                    terminal_confirmed and market_status == "FILLED"
                     and market_filled_qty is not None
-                    and math.isfinite(market_filled_qty)
                     and market_filled_qty + qty_tolerance >= float(tp_qty)
                 )
+                attempt = {
+                    "leg": leg, "order_id": market_order_id,
+                    "order_status": market_status or "UNKNOWN",
+                    "executed_qty": market_filled_qty,
+                    "terminal_confirmed": terminal_confirmed,
+                    "unresolved": not terminal_confirmed,
+                }
+                market_tp_attempts.append(attempt)
+                if not terminal_confirmed:
+                    market_tp_unresolved = True
+                    tp_results.append({
+                        "leg": leg, "status": "error", "order_type": "MARKET",
+                        "immediate_market": True, "order_id": market_order_id,
+                        "client_order_id": order.get("clientOrderId") or None,
+                        "price": current_price, "qty": tp_qty, "pnl_pct": pnl_pct,
+                        "order_status": market_status or "UNKNOWN", "executed_qty": market_filled_qty,
+                        "order_lookup": market_state, "protection_state_unknown": True,
+                        "error": "market_tp_terminal_state_unconfirmed",
+                    })
+                    break
                 if fully_filled:
                     tp_results.append({
-                        "leg": leg,
-                        "status": "executed",
-                        "order_type": "MARKET",
-                        "immediate_market": True,
-                        "order_id": market_order_id,
+                        "leg": leg, "status": "executed", "order_type": "MARKET",
+                        "immediate_market": True, "order_id": market_order_id,
                         "client_order_id": order.get("clientOrderId") or None,
                         "price": float(market_state.get("avg_price") or current_price),
-                        "qty": market_filled_qty,
-                        "pnl_pct": pnl_pct,
-                        "order_status": market_status,
-                        "order_lookup": market_state,
+                        "qty": market_filled_qty, "pnl_pct": pnl_pct,
+                        "order_status": market_status, "order_lookup": market_state,
                     })
                 else:
                     tp_results.append({
-                        "leg": leg,
-                        "status": "error",
-                        "order_type": "MARKET",
-                        "immediate_market": True,
-                        "order_id": market_order_id,
+                        "leg": leg, "status": "error", "order_type": "MARKET",
+                        "immediate_market": True, "order_id": market_order_id,
                         "client_order_id": order.get("clientOrderId") or None,
-                        "price": current_price,
-                        "qty": tp_qty,
-                        "pnl_pct": pnl_pct,
-                        "order_status": market_status or "UNKNOWN",
-                        "executed_qty": market_filled_qty,
+                        "price": float(market_state.get("avg_price") or current_price),
+                        "qty": tp_qty, "pnl_pct": pnl_pct,
+                        "order_status": market_status, "executed_qty": market_filled_qty,
                         "order_lookup": market_state,
-                        "protection_state_unknown": True,
-                        "error": "market_tp_not_fully_filled_or_not_verifiable",
+                        "protection_state_unknown": False,
+                        "error": "market_tp_partially_filled_or_terminal_without_full_fill",
                     })
             continue
 
@@ -4698,127 +4751,161 @@ def ensure_directional_protection(
             "pnl_pct": pnl_pct,
         })
 
-    # An immediate MARKET TP changes the live position size. Do not rely on
-    # undocumented exchange-side resizing of the already-installed stop: verify
-    # the exact residual position and its single SL before accepting the ladder.
-    executed_market_tps = [
-        item for item in tp_results
-        if item.get("status") == "executed" and item.get("immediate_market") is True
-    ]
-    if executed_market_tps:
-        executed_market_qty = sum(_safe_float(item.get("qty"), 0.0) for item in executed_market_tps)
-        expected_residual_qty = max(0.0, position_qty - executed_market_qty)
-        try:
-            live_position = get_position_directional(symbol, direction, close_connection=True)
-        except Exception as exc:
-            live_position = {"status": "error", "error": f"post_market_tp_position_lookup:{type(exc).__name__}:{exc}"}
-        live_status = str(live_position.get("status", "")).lower() if isinstance(live_position, dict) else "error"
-        live_qty = abs(_safe_float(live_position.get("positionAmt"), 0.0)) if isinstance(live_position, dict) else 0.0
-        qty_tolerance = max(1e-8, position_qty * 0.001)
-        first_read_flat = (
-            live_status == "not_found"
-            or (live_status == "found" and math.isfinite(live_qty) and live_qty <= qty_tolerance)
-        )
-        if expected_residual_qty <= qty_tolerance and first_read_flat:
-            # Every immediate MARKET TP appears to have consumed the position.
-            # Confirm flatness independently before treating this as a completed
-            # trade rather than a failed protection installation.
-            try:
-                flat_confirmation = get_position_directional(symbol, direction, close_connection=True)
-            except Exception as exc:
-                flat_confirmation = {
-                    "status": "error",
-                    "error": f"post_market_tp_flat_confirmation:{type(exc).__name__}:{exc}",
-                }
-            flat_confirmation_status = (
-                str(flat_confirmation.get("status") or "").lower()
-                if isinstance(flat_confirmation, dict) else "error"
-            )
-            second_flat_qty = (
-                abs(_safe_float(flat_confirmation.get("positionAmt"), 0.0))
-                if isinstance(flat_confirmation, dict) else float("inf")
-            )
-            second_read_flat = (
-                flat_confirmation_status == "not_found"
-                or (flat_confirmation_status == "found" and math.isfinite(second_flat_qty) and second_flat_qty <= qty_tolerance)
-            )
-            if second_read_flat:
-                effective_levels = [
-                    {
-                        "leg": str(level["leg"]),
-                        "pnl_pct": float(level["pnl_pct"]),
-                        "close_fraction": float(target_qty / position_qty) if position_qty > 0 else 0.0,
-                        "qty": float(target_qty),
-                    }
-                    for level, target_qty in zip(tp_levels_norm, desired_qtys)
-                ]
-                effective_weighted_rr = _effective_weighted_rr(effective_levels, stop_loss_pct)
-                return {
-                    "status": "CLOSED_BY_IMMEDIATE_TP",
-                    "symbol": symbol,
-                    "bx_symbol": bx_symbol,
-                    "direction": direction,
-                    "avg_price": avg_price,
-                    "qty": position_qty,
-                    "tp_mode": tp_mode,
-                    "effective_tp_levels": effective_levels,
-                    "effective_weighted_rr": effective_weighted_rr,
-                    "tp_orders": tp_results,
-                    "tp_repair_state": "attempted",
-                    "stale_tp_cancellations": stale_tp_cancellations,
-                    "sl_result": sl_result,
-                    "protection_audit": {
-                        "audit_reason": "POSITION_CLOSED_BY_ALL_IMMEDIATE_MARKET_TPS",
-                        "expected_residual_qty": expected_residual_qty,
-                        "first_flat_confirmation": live_position,
-                        "second_flat_confirmation": flat_confirmation,
-                    },
-                }
-            # An ambiguous second read is not proof of flatness. Continue through
-            # the ordinary fail-closed protection path below.
+    # Every acknowledged immediate MARKET TP, including a partial fill, changes
+    # or may change the live position. Reconcile only after its order is terminal.
+    if market_tp_attempts:
+        if market_tp_unresolved or any(item.get("unresolved") for item in market_tp_attempts):
             verified_sl_valid = False
             protection_audit = {
                 **(protection_audit if isinstance(protection_audit, dict) else {}),
-                "audit_reason": "POST_MARKET_TP_POSITION_QTY_UNVERIFIED",
-                "expected_residual_qty": expected_residual_qty,
-                "observed_residual_qty": live_qty,
-                "position_snapshot": live_position,
+                "audit_reason": "MARKET_TP_ORDER_TERMINAL_UNCONFIRMED",
+                "market_tp_attempts": market_tp_attempts,
             }
         else:
             try:
-                residual_protection = get_open_protection_directional(symbol, direction)
+                live_position = get_position_directional(symbol, direction, close_connection=True)
             except Exception as exc:
-                residual_protection = {"status": "error", "error": f"post_market_tp_sl_lookup:{type(exc).__name__}:{exc}"}
-            residual_sl_valid, residual_sl_audit = _audit_exact_single_sl(
-                residual_protection, direction=direction, avg_price=avg_price,
-                expected_price=desired_sl_price, expected_qty=expected_residual_qty,
+                live_position = {"status": "error", "error": f"post_market_tp_position_lookup:{type(exc).__name__}:{exc}"}
+            live_status = str(live_position.get("status", "")).lower() if isinstance(live_position, dict) else "error"
+            live_qty = abs(_safe_float(live_position.get("positionAmt"), 0.0)) if isinstance(live_position, dict) else 0.0
+            qty_tolerance = max(1e-8, position_qty * 0.001)
+            position_flat = (
+                live_status == "not_found"
+                or (live_status == "found" and math.isfinite(live_qty) and live_qty <= qty_tolerance)
             )
-            if (
-                not residual_sl_valid
-                and residual_sl_audit.get("audit_reason") == "SL_QTY_MISMATCH"
-            ):
-                replacement, replacement_audit = _replace_sl_for_residual_position(
-                    symbol=symbol,
-                    direction=direction,
-                    existing_protection=residual_protection,
-                    avg_price=avg_price,
-                    desired_sl_price=desired_sl_price,
-                    expected_qty=expected_residual_qty,
-                    precision=precision,
-                    price_precision=price_precision,
-                    trade_id=trade_id,
+            if position_flat:
+                try:
+                    flat_confirmation = get_position_directional(symbol, direction, close_connection=True)
+                except Exception as exc:
+                    flat_confirmation = {"status": "error", "error": f"post_market_tp_flat_confirmation:{type(exc).__name__}:{exc}"}
+                confirm_status = str(flat_confirmation.get("status") or "").lower() if isinstance(flat_confirmation, dict) else "error"
+                confirm_qty = abs(_safe_float(flat_confirmation.get("positionAmt"), 0.0)) if isinstance(flat_confirmation, dict) else float("inf")
+                confirmed_flat = (
+                    confirm_status == "not_found"
+                    or (confirm_status == "found" and math.isfinite(confirm_qty) and confirm_qty <= qty_tolerance)
                 )
-                residual_sl_audit = replacement_audit
-                if replacement is not None:
-                    sl_result = replacement
-                    residual_sl_valid = True
-            verified_sl_valid = bool(residual_sl_valid)
-            protection_audit = {
-                **(residual_sl_audit if isinstance(residual_sl_audit, dict) else {}),
-                "post_market_tp_position_qty": live_qty,
-                "post_market_tp_expected_qty": expected_residual_qty,
-                "post_market_tp_position_snapshot": live_position,
-            }
+                if confirmed_flat:
+                    total_market_executed_qty = sum(
+                        max(0.0, _safe_float(item.get("executed_qty"), 0.0))
+                        for item in market_tp_attempts
+                    )
+                    flat_audit = {
+                        "first_flat_confirmation": live_position,
+                        "second_flat_confirmation": flat_confirmation,
+                        "market_tp_attempts": market_tp_attempts,
+                        "market_tp_executed_qty": total_market_executed_qty,
+                        "original_position_qty": position_qty,
+                    }
+                    if total_market_executed_qty + qty_tolerance < position_qty:
+                        # Flatness is verified, but the immediate MARKET TP
+                        # orders do not account for the full position reduction.
+                        # Never attribute an external/manual close to the TP ladder.
+                        return {
+                            "status": "POSITION_CLOSED_UNATTRIBUTED", "symbol": symbol,
+                            "bx_symbol": bx_symbol, "direction": direction,
+                            "avg_price": avg_price, "qty": position_qty,
+                            "tp_mode": tp_mode, "tp_orders": tp_results,
+                            "tp_repair_state": "attempted", "stale_tp_cancellations": stale_tp_cancellations,
+                            "sl_result": sl_result,
+                            "protection_audit": {
+                                **flat_audit,
+                                "audit_reason": "POSITION_FLAT_WITHOUT_FULL_MARKET_TP_EXECUTION_EVIDENCE",
+                            },
+                        }
+                    effective_levels = [
+                        {
+                            "leg": str(level["leg"]),
+                            "pnl_pct": float(level["pnl_pct"]),
+                            "close_fraction": float(target_qty / position_qty) if position_qty > 0 else 0.0,
+                            "qty": float(target_qty),
+                        }
+                        for level, target_qty in zip(tp_levels_norm, desired_qtys)
+                    ]
+                    effective_weighted_rr = _effective_weighted_rr(effective_levels, stop_loss_pct)
+                    return {
+                        "status": "CLOSED_BY_IMMEDIATE_TP", "symbol": symbol,
+                        "bx_symbol": bx_symbol, "direction": direction,
+                        "avg_price": avg_price, "qty": position_qty, "tp_mode": tp_mode,
+                        "effective_tp_levels": effective_levels,
+                        "effective_weighted_rr": effective_weighted_rr,
+                        "tp_orders": tp_results, "tp_repair_state": "attempted",
+                        "stale_tp_cancellations": stale_tp_cancellations,
+                        "sl_result": sl_result,
+                        "protection_audit": {
+                            **flat_audit,
+                            "audit_reason": "POSITION_CLOSED_BY_IMMEDIATE_MARKET_TPS",
+                        },
+                    }
+                if confirm_status == "found" and math.isfinite(confirm_qty) and confirm_qty > qty_tolerance:
+                    live_position = flat_confirmation
+                    live_status = "found"
+                    live_qty = confirm_qty
+                else:
+                    verified_sl_valid = False
+                    protection_audit = {
+                        "audit_reason": "POST_MARKET_TP_POSITION_QTY_UNVERIFIED",
+                        "first_position_snapshot": live_position,
+                        "second_position_snapshot": flat_confirmation,
+                        "market_tp_attempts": market_tp_attempts,
+                    }
+            if live_status == "found" and math.isfinite(live_qty) and live_qty > qty_tolerance:
+                expected_residual_qty = _round_qty(live_qty, precision)
+                try:
+                    residual_protection = get_open_protection_directional(symbol, direction)
+                except Exception as exc:
+                    residual_protection = {"status": "error", "error": f"post_market_tp_sl_lookup:{type(exc).__name__}:{exc}"}
+                residual_sl_valid, residual_sl_audit = _audit_exact_single_sl(
+                    residual_protection, direction=direction, avg_price=avg_price,
+                    expected_price=desired_sl_price, expected_qty=expected_residual_qty,
+                )
+                if not residual_sl_valid and residual_sl_audit.get("audit_reason") == "SL_QTY_MISMATCH":
+                    replacement, replacement_audit = _replace_sl_for_residual_position(
+                        symbol=symbol, direction=direction,
+                        existing_protection=residual_protection,
+                        avg_price=avg_price, desired_sl_price=desired_sl_price,
+                        expected_qty=expected_residual_qty, precision=precision,
+                        price_precision=price_precision, trade_id=trade_id,
+                    )
+                    residual_sl_audit = replacement_audit
+                    if replacement is not None:
+                        sl_result = replacement
+                        residual_sl_valid = True
+                    else:
+                        # The guarded emergency-close helper performs a fresh,
+                        # exact SL/position audit immediately before deciding
+                        # whether a MARKET close is allowed. A "protected"
+                        # result is therefore positive evidence that the
+                        # residual position already has the required SL, even
+                        # though the resize operation itself did not succeed.
+                        emergency_result = (
+                            replacement_audit.get("emergency_close")
+                            if isinstance(replacement_audit, dict) else None
+                        )
+                        if (
+                            isinstance(emergency_result, dict)
+                            and str(emergency_result.get("status", "")).lower() == "protected"
+                        ):
+                            residual_sl_valid = True
+                            sl_result = {
+                                "status": "verified_after_resize_reconciliation",
+                                "qty": expected_residual_qty,
+                                "verification": emergency_result.get("verification"),
+                            }
+                verified_sl_valid = bool(residual_sl_valid)
+                protection_audit = {
+                    **(residual_sl_audit if isinstance(residual_sl_audit, dict) else {}),
+                    "post_market_tp_position_qty": live_qty,
+                    "post_market_tp_expected_qty": expected_residual_qty,
+                    "post_market_tp_position_snapshot": live_position,
+                    "market_tp_attempts": market_tp_attempts,
+                }
+            elif not position_flat:
+                verified_sl_valid = False
+                protection_audit = {
+                    "audit_reason": "POST_MARKET_TP_POSITION_QTY_UNVERIFIED",
+                    "position_snapshot": live_position,
+                    "market_tp_attempts": market_tp_attempts,
+                }
 
     # Reconcile the complete desired TP set, not only its members. When a
     # position changes profile (e.g. two TPs -> single TP), any live conditional
@@ -4874,6 +4961,14 @@ def ensure_directional_protection(
         "stale_tp_cancellations": stale_tp_cancellations,
         "sl_result": sl_result,
         "protection_audit": protection_audit,
+        **(
+            {
+                "emergency_close": protection_audit.get("emergency_close"),
+                "rolled_back": str(protection_audit.get("emergency_close", {}).get("status", "")).lower() == "closed",
+            }
+            if isinstance(protection_audit, dict) and isinstance(protection_audit.get("emergency_close"), dict)
+            else {}
+        ),
     }
 
 
@@ -4906,6 +5001,10 @@ def _replace_sl_for_residual_position(
         return None, {"audit_reason": "SL_RESIZE_EXISTING_ORDER_INVALID"}
 
     old_order_id = str(old_sl.get("orderId") or "")
+    # Resolve the exchange symbol before any failure handler can need it.
+    # The guarded emergency-close path is also used when the first position
+    # read fails, which occurs before the replacement-order block below.
+    bx_symbol = to_bx_symbol(symbol)
     cancelled, cancel_note = _cancel_protection_order_verified(symbol, direction, old_sl)
     if not cancelled:
         return None, {
@@ -4914,14 +5013,44 @@ def _replace_sl_for_residual_position(
             "cancel_error": cancel_note,
         }
 
+    def _fail_after_old_sl_cancel(audit: dict[str, Any]) -> tuple[None, dict[str, Any]]:
+        """Do not leave a confirmed-open position without its old SL.
+
+        After the old stop has been cancelled, every replacement failure must
+        either prove a new valid stop exists or attempt a guarded emergency close.
+        The close helper independently re-reads position and protection and will
+        refuse to submit a MARKET order when either state is unavailable or a
+        valid replacement SL is visible.
+        """
+        try:
+            emergency = emergency_close_position(
+                symbol, direction, expected_qty,
+                reason_token=f"SLRESIZEFAIL:{trade_id or bx_symbol or symbol}:{old_order_id}",
+                require_live_position=True,
+                require_unprotected_position=True,
+                expected_sl_price=desired_sl_price,
+            )
+        except Exception as exc:
+            emergency = {
+                "status": "error",
+                "error": f"emergency_close_exception:{type(exc).__name__}:{exc}",
+                "escalation_required": True,
+            }
+        return None, {
+            **audit,
+            "old_sl_order_id": old_order_id,
+            "sl_resize_cancel_note": cancel_note,
+            "emergency_close": emergency,
+            "escalation_required": str(emergency.get("status", "")).lower() not in {"closed", "protected"},
+        }
+
     try:
         live_position = get_position_directional(symbol, direction, close_connection=True)
     except Exception as exc:
-        return None, {
+        return _fail_after_old_sl_cancel({
             "audit_reason": "SL_RESIZE_POSITION_LOOKUP_FAILED",
-            "old_sl_order_id": old_order_id,
             "error": f"{type(exc).__name__}:{exc}",
-        }
+        })
 
     live_status = str(live_position.get("status", "")).lower() if isinstance(live_position, dict) else "error"
     live_qty = abs(_safe_float(live_position.get("positionAmt"), 0.0)) if isinstance(live_position, dict) else 0.0
@@ -4932,25 +5061,22 @@ def _replace_sl_for_residual_position(
         or live_qty <= 0
         or abs(live_qty - expected_qty) > qty_tolerance
     ):
-        return None, {
+        return _fail_after_old_sl_cancel({
             "audit_reason": "SL_RESIZE_POSITION_CHANGED",
-            "old_sl_order_id": old_order_id,
             "expected_qty": expected_qty,
             "observed_qty": live_qty,
             "position_snapshot": live_position,
-        }
+        })
 
     replacement_qty = _round_qty(live_qty, precision)
     if replacement_qty <= 0 or not _qty_matches_position(replacement_qty, live_qty):
-        return None, {
+        return _fail_after_old_sl_cancel({
             "audit_reason": "SL_RESIZE_QUANTITY_INVALID",
-            "old_sl_order_id": old_order_id,
             "expected_qty": expected_qty,
             "observed_qty": live_qty,
             "replacement_qty": replacement_qty,
-        }
+        })
 
-    bx_symbol = to_bx_symbol(symbol)
     params = {
         "symbol": bx_symbol,
         "side": "SELL" if direction == "LONG" else "BUY",
@@ -4964,24 +5090,22 @@ def _replace_sl_for_residual_position(
         symbol, direction, params, build_sl_client_order_id(trade_id),
     )
     if not isinstance(response, dict) or response.get("code") not in (0, "0"):
-        return None, {
+        return _fail_after_old_sl_cancel({
             "audit_reason": "SL_RESIZE_REPLACEMENT_FAILED",
-            "old_sl_order_id": old_order_id,
             "replacement_error": (
                 response.get("msg", "malformed response")
                 if isinstance(response, dict) else "malformed response"
             ),
             "replacement_response": response,
-        }
+        })
 
     try:
         verified_protection = get_open_protection_directional(symbol, direction)
     except Exception as exc:
-        return None, {
+        return _fail_after_old_sl_cancel({
             "audit_reason": "SL_RESIZE_READBACK_FAILED",
-            "old_sl_order_id": old_order_id,
             "replacement_error": f"{type(exc).__name__}:{exc}",
-        }
+        })
     valid, audit = _audit_exact_single_sl(
         verified_protection,
         direction=direction,
@@ -4997,7 +5121,10 @@ def _replace_sl_for_residual_position(
         "sl_resize_expected_qty": expected_qty,
     }
     if not valid:
-        return None, audit
+        return _fail_after_old_sl_cancel({
+            **audit,
+            "audit_reason": "SL_RESIZE_REPLACEMENT_NOT_VERIFIED",
+        })
 
     data = response.get("data") if isinstance(response.get("data"), dict) else {}
     order = data.get("order") if isinstance(data.get("order"), dict) else data
@@ -5028,6 +5155,10 @@ def _validate_sl_order_for_position(
         return False
 
     direction = str(direction).upper()
+    expected_side = "SELL" if direction == "LONG" else "BUY" if direction == "SHORT" else None
+    actual_side = str(order.get("side") or "").strip().upper()
+    if expected_side is None or actual_side != expected_side:
+        return False
     if direction == "LONG":
         protective = sl_price < avg_price
     elif direction == "SHORT":
