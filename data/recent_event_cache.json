@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798293761145,
+  "updated_ts": 1798294066316,
   "events": [
     {
       "event_id": "EVT_D3C113B368ADB7B6",
@@ -1430,6 +1430,59 @@
         "range_high": 0.3464,
         "range_low": 0.3433,
         "manipulation_depth_atr": 0.4329302387271672,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_6C4DE020B6E700EA",
+      "symbol": "BLESS",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "VOLATILITY_SQUEEZE_RELEASE",
+      "timestamps": {
+        "pivot_1_ts": 1798293599999,
+        "pivot_2_ts": 1798293599999,
+        "detected_at_ts": 1798293599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.010157,
+        "bb_width": 0.0007886174230908351,
+        "kc_width": 0.0006490625913764154,
+        "squeeze_duration_bars": 22,
+        "compression_ratio": 1.215009821192247,
+        "engine": "VOLATILITY_SQUEEZE",
+        "requires_retest": true,
+        "trigger_level": 0.009727131295688208,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_9FCE0A969CFBE83F",
+      "symbol": "BLESS",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798293599999,
+        "pivot_2_ts": 1798293599999,
+        "detected_at_ts": 1798293599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.010157,
+        "donchian_high": 0.009844,
+        "donchian_low": 0.009032,
+        "breakout_atr": 1.3660579497100442,
+        "volume_ratio": 5.331068875260435,
+        "adx": 24.395846509410458,
+        "ema200": 0.00958515966230858,
+        "compressed_recent": true,
+        "bb_width": 0.08387227182809383,
+        "trigger_level": 0.009844,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
