@@ -1,7 +1,8 @@
 name: Event Driven Divergence Monitor
 
 on:
-  # no in-repo cron schedule is wanted).
+  # Optional manual VST cycle. The external scheduler is unchanged.
+  workflow_dispatch:
   repository_dispatch:
     types: [run_event_engine]
 
@@ -37,14 +38,14 @@ jobs:
       EXECUTION_ENABLED: "true"
       EXECUTION_MODE: vst
       REQUIRE_CVD_CONFIRMATION: "false"
-      ENTRY_QUALITY_GATE_ENABLED: "true"
-      ENTRY_QUALITY_MODE: "shadow"
+      ENTRY_QUALITY_GATE_ENABLED: "false"
+      ENTRY_QUALITY_MODE: "off"
       DISABLED_EVENT_TYPES: ""
       MIN_SETUP_SCORE: "60"
       MIN_SHORT_SETUP_SCORE: "70"
-      # Trend Filter v1 starts in shadow: it records causal 4H/1H/BTC state but does not block trades yet.
-      TREND_FILTER_ENABLED: "true"
-      TREND_FILTER_MODE: "shadow"
+      # Keep the mandatory 4H direction guard independent of the full trend filter.
+      TREND_FILTER_ENABLED: "false"
+      TREND_FILTER_MODE: "off"
       TREND_FILTER_4H_MISMATCH_BLOCK: "true"
       TREND_FILTER_MIN_1H_BARS: "400"
       TREND_FILTER_MIN_4H_BARS: "400"
@@ -71,8 +72,8 @@ jobs:
       AJAY_SR_SUPPORT_CONTEXT_MAX_R: "3.0"
       AJAY_SR_MAX_DATA_AGE_MIN: "190"
       MAX_SR_DATA_REJECTIONS: "3"
-      ENTRY_WEAK_ENGINE_BLOCK_ENABLED: "true"
-      ENTRY_BLOCKED_EVENT_TYPES: "CRT_BULLISH,CRT_BEARISH,MA_COMPRESSION_BREAKOUT,EMA_PULLBACK_CONTINUATION,LIQUIDITY_SWEEP_RECLAIM,VOLUME_PROFILE_DISTRIBUTION,BREAKER_BLOCK_BEARISH"
+      ENTRY_WEAK_ENGINE_BLOCK_ENABLED: "false"
+      ENTRY_BLOCKED_EVENT_TYPES: ""
       COMPOUND_CVD_LIQ_VETO_ENABLED: "true"
       COMPOUND_CVD_MAX: "25"
       COMPOUND_LIQ_LONG_MIN: "150000"
@@ -119,7 +120,7 @@ jobs:
       ENABLE_MA_COMPRESSION_ENGINE: "true"
       # All implemented signal-detector families are enabled. Individual detectors
       # still require their own causal price/volume/derivatives pattern and confirmation.
-      # ENTRY_BLOCKED_EVENT_TYPES remains telemetry-only while ENTRY_QUALITY_MODE=shadow.
+      # C1 OR C6 applies only to SHORT reversal.
       # The hard DISABLED_EVENT_TYPES denylist is empty.
       ENABLE_DIVERGENCE_ENGINE: "true"
       ENABLE_BREAKOUT_MOMENTUM_ENGINE: "true"
@@ -431,6 +432,10 @@ jobs:
           RECONCILIATION_FILL_ORDER_TIME_BUDGET_SEC: "20"
         run: |
           python -m event_engine.reconcile_daily
+
+      - name: Confirmed results by admission branch
+        if: always() && !cancelled()
+        run: python -m event_engine.policy_results
 
       - name: Commit state
         if: always()
