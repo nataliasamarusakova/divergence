@@ -104,6 +104,7 @@ def _display_zones(state: dict[str, Any]) -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Display Ajay R5.41 Pine SR zones")
     parser.add_argument("--symbol", required=True, help="TradingView Binance perpetual ticker, e.g. BTCUSDT.P")
+    parser.add_argument("--details", action="store_true")
     args = parser.parse_args()
 
     resolved = resolve_futures_symbol(args.symbol)
@@ -121,6 +122,16 @@ def main() -> int:
     if horizontal_status != "OK":
         raise RuntimeError(f"Insufficient history for Ajay R5.41 horizontal SR: {horizontal_status}")
 
+    if args.details:
+        from datetime import datetime, timezone
+        def utc(ms):
+            return datetime.fromtimestamp(ms/1000, timezone.utc).isoformat() if ms is not None else "unknown"
+        print(f"BINANCE:{state['source_symbol']}.P | USD-M perpetual | 4H | closed={state['closed_candle_count_4h']}")
+        print(f"Last bar UTC open={utc(state['latest_closed_timestamp'])} close={utc(state['latest_closed_timestamp']+14399999)} OHLC={state['last_closed_ohlc']}")
+        print(f"ATR({state['atr_length']})={state['atr']} swing={state['swing_length']} history={state['history_to_keep']} box={state['box_width']}")
+        print(f"Horizontal range={horizontal.get('zone_range_low')}..{horizontal.get('zone_range_high')} half_width={horizontal.get('zone_half_width')} last_update={utc(horizontal.get('latest_update_timestamp'))}")
+        for z in state.get("active_zones", []):
+            print(f"{z['zone_type']} center={z['center']} pivot_open={utc(z.get('pivot_timestamp'))} confirmation_bar_open={utc(z.get('created_timestamp'))}")
     zones = _display_zones(state)
     for zone in zones:
         lower = format_pine_price(zone["lower"])

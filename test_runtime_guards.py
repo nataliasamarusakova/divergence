@@ -2982,7 +2982,7 @@ def test_build_tp_levels_reflect_fixed_seven_percent_stop():
     }
     sl_pct, levels = build_tp_levels(setup, "LONG", event_type="DONCHIAN_RETEST_BREAKOUT")
     assert sl_pct == pytest.approx(7.0)
-    assert [x["pnl_pct"] for x in levels] == pytest.approx([2.0, 8.0])
+    assert [x["pnl_pct"] for x in levels] == pytest.approx([2.0, 6.0])
 
 def test_entry_quality_shadow_mode_does_not_reject(monkeypatch):
     import run_once as ro

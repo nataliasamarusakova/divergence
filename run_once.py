@@ -182,7 +182,7 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
     try:
         x = float(value)
         return x if pd.notna(x) and abs(x) != float("inf") else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -376,7 +376,7 @@ SYMBOL_QUARANTINE_MIN = float(os.environ.get("SYMBOL_QUARANTINE_MIN", "360"))
 
 # New normal positions use the configured two-leg TP ladder. Historical
 # persisted TP profiles remain unchanged during reconciliation.
-NORMAL_TP_RR = (2.0 / FIXED_STOP_LOSS_PCT, 8.0 / FIXED_STOP_LOSS_PCT)
+NORMAL_TP_RR = (2.0 / FIXED_STOP_LOSS_PCT, 6.0 / FIXED_STOP_LOSS_PCT)
 NORMAL_TP_FRACTIONS = (0.30, 0.70)
 NORMAL_PLANNED_WEIGHTED_RR = sum(r * f for r, f in zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS))
 # Apply the same execution ladder to squeeze entries; event classification does
@@ -1741,6 +1741,27 @@ def _fetch_market_klines_scan(symbol: str, timeframe: str, limit: int) -> list[d
     return result
 
 
+def _latest_15m_close():
+    return int(time.time() * 1000) // 900_000 * 900_000 - 1
+
+
+def _fresh_trigger_rows(symbol, limit):
+    """Retry a lagging feed once without reusing the same cached snapshot."""
+    for attempt in range(2):
+        key = _kline_request_cache_key(MARKET_DATA_SOURCE, symbol, "15m", limit)
+        rows = _fetch_market_klines_scan(symbol, "15m", limit)
+        expected = _latest_15m_close()
+        last = finite_number(rows[-1].get("close_time")) if rows and isinstance(rows[-1], dict) else None
+        if last == expected:
+            return rows
+        if key is not None:
+            _KLINE_REQUEST_CACHE.pop(key, None)
+        log.warning("[15M_FRESHNESS] %s expected=%s actual=%s attempt=%s", symbol, expected, last, attempt+1)
+        if not attempt:
+            time.sleep(0.35)
+    raise ValueError(f"15M_CLOSE_MISMATCH expected={expected} actual={last}")
+
+
 def _is_btc_symbol(symbol: str) -> bool:
     """Recognize BTC consistently across engine and exchange symbol forms."""
     normalized = str(symbol or "").strip().upper().replace("/", "").replace("-", "")
@@ -1841,6 +1862,9 @@ def _record_trigger_failure(stats: dict, tf_stats: dict, reason: str) -> None:
     if reason in {"no_trigger_window", "no_retest_window"}:
         stats["trigger_no_window"] += 1
         tf_stats["trigger_no_window"] += 1
+    elif reason in {"retest_invalidated", "retest_not_confirmed"}:
+        for counters in (stats, tf_stats):
+            counters[reason] = counters.get(reason, 0) + 1
     elif reason == "breakout_failed":
         stats["trigger_breakout_failed"] += 1
         tf_stats["trigger_breakout_failed"] += 1
@@ -2038,6 +2062,11 @@ def _frame_through_event_ts(df: pd.DataFrame | None, event_ts: int) -> pd.DataFr
     close_ts = pd.to_numeric(out["close_time"], errors="coerce")
     out = out.loc[close_ts <= int(event_ts)].copy()
     return out.sort_values("close_time").reset_index(drop=True)
+
+
+def _htf_close_at_event(tf, event_ms):
+    width = {"4h": 14_400_000, "1d": 86_400_000}[tf]
+    return (int(event_ms) + 1) // width * width - 1
 
 
 def _trend_history_causal_count(df: pd.DataFrame | None, decision_ts: int) -> int:
@@ -3536,7 +3565,7 @@ def build_event_setup(ev: dict, df_1h: pd.DataFrame, entry_price: float) -> dict
         raise ValueError(f"Invalid direction={direction}")
 
     entry_price = float(entry_price)
-    if entry_price <= 0:
+    if not math.isfinite(entry_price) or entry_price <= 0:
         raise ValueError(f"Invalid entry_price={entry_price}")
 
     df = df_1h.copy()
@@ -3546,7 +3575,8 @@ def build_event_setup(ev: dict, df_1h: pd.DataFrame, entry_price: float) -> dict
     for col in ("high", "low", "close"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    if df[["high", "low", "close"]].isna().any().any():
+    if (not all(math.isfinite(x) and x > 0 for col in ("high", "low", "close") for x in df[col])
+            or (df["low"] > df["close"]).any() or (df["high"] < df["close"]).any()):
         raise ValueError("invalid OHLC data")
 
     # Stop-loss is intentionally fixed for all new entries. ATR is retained only
@@ -3595,8 +3625,8 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
     entry = float(setup["entry_reference"])
     sl_price = float(setup["invalidation_price"])
 
-    if entry <= 0:
-        raise ValueError("entry_reference must be > 0")
+    if not math.isfinite(entry) or entry <= 0 or not math.isfinite(sl_price) or sl_price <= 0:
+        raise ValueError("entry_reference and invalidation_price must be finite and positive")
 
     if direction == "LONG":
         sl_pct = (entry - sl_price) / entry * 100.0
@@ -3605,14 +3635,14 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
     else:
         raise ValueError(f"Invalid direction={direction}")
 
-    if sl_pct <= 0:
+    if not math.isfinite(sl_pct) or sl_pct <= 0:
         raise ValueError("Invalid SL percentage")
 
     ev_type = str(event_type or setup.get("event_type", "")).upper()
     is_squeeze = _is_squeeze_event(ev_type)
 
     if is_squeeze:
-        # Squeeze entries use the same 2% / 8% execution ladder.
+        # Squeeze entries use the same 2% / 6% execution ladder.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(SQUEEZE_TP_RR, SQUEEZE_TP_FRACTIONS), start=1)
@@ -3620,7 +3650,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
         planned_weighted_rr = SQUEEZE_PLANNED_WEIGHTED_RR
         target_rr = SQUEEZE_TP_RR[-1]
     else:
-        # Normal: TP1 at 2%, final TP2 at 8%.
+        # Normal: TP1 at 2%, final TP2 at 6%.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS), start=1)
@@ -3628,6 +3658,9 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
         planned_weighted_rr = NORMAL_PLANNED_WEIGHTED_RR
         target_rr = NORMAL_TP_RR[-1]
 
+    p1, p2 = (level["pnl_pct"] for level in tp_levels)
+    if not (0 < p1 < p2 and math.isfinite(p2)) or (direction == "SHORT" and p2 >= 100):
+        raise ValueError("Invalid TP percentages")
     setup["risk_pct"] = sl_pct
     setup["target_rr"] = target_rr
     setup["planned_weighted_rr"] = planned_weighted_rr
@@ -4251,6 +4284,15 @@ def _returned_success_tp_ids(tp_orders: Any) -> set[str]:
     }
 
 
+def _stored_tp_profile(trade: dict | None) -> list:
+    """Prefer exchange quantities, then the original planned levels for older records."""
+    for field in ("effective_tp_levels", "tp_levels"):
+        levels = (trade or {}).get(field)
+        if isinstance(levels, list) and levels:
+            return levels
+    return []
+
+
 def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -> dict[str, Any]:
     """Reconcile every exchange position and report whether entry is safe.
 
@@ -4549,7 +4591,7 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
                 mark_issue("incomplete", f"be_state_persist_failed:{type(exc).__name__}:{exc}", symbol=bx_symbol, direction=direction)
                 log.error("[RECONCILIATION] Failed to persist exchange-confirmed BE state for %s %s: %s", bx_symbol, direction, exc)
 
-        effective_levels = matched_trade.get("effective_tp_levels") if matched_trade else None
+        effective_levels = _stored_tp_profile(matched_trade) or None
         configured_legs = {str(x.get("leg")).lower() for x in effective_levels if isinstance(x, dict) and x.get("leg")} if isinstance(effective_levels, list) and effective_levels else {"tp1", "tp2"}
         remaining_expected_legs = configured_legs - hit_legs
 
@@ -4655,7 +4697,7 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
                     direction=direction,
                     tp_orders=tracker_tp,
                     sl_result=tracker_sl,
-                    effective_tp_levels=matched_trade.get("effective_tp_levels") if matched_trade else None,
+                    effective_tp_levels=_stored_tp_profile(matched_trade) or None,
                     tp_mode=(matched_trade.get("active_tp_mode") or matched_trade.get("tp_mode")) if matched_trade else None,
                     effective_weighted_rr=matched_trade.get("effective_weighted_rr") if matched_trade else None,
                 )
@@ -4781,7 +4823,7 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
 
         tp_levels = []
         tp_quantity_metadata_incomplete = False
-        tp_target_levels = matched_trade.get("effective_tp_levels", []) if matched_trade else []
+        tp_target_levels = _stored_tp_profile(matched_trade)
         if matched_trade and isinstance(tp_target_levels, list) and tp_target_levels:
             # Preserve the exact original profile and each leg's remaining target
             # quantity. This matters when a TP was partially filled and then
@@ -7295,13 +7337,16 @@ def main() -> None:
                 reject_candidate("FUNDING_FILTER", str(funding_reason or "FUNDING_REJECTED"), funding=_safe_float(getattr(r, "fr_oiw", None), float("nan")) if getattr(r, "fr_oiw", None) is not None else None, pfr_oiw=getattr(r, "pfr_oiw", None))
                 continue
 
+            if d15 is not None and (d15.empty or "close_time" not in d15 or
+                    finite_number(d15["close_time"].iloc[-1]) != _latest_15m_close()):
+                d15 = None
             if d15 is None:
                 if d15_rate_limited:
                     stats["trigger_data_failed"] += 1
                     reject_candidate("MARKET_DATA_15M", "RATE_LIMIT_ALREADY_HIT_FOR_SYMBOL_CYCLE")
                     continue
                 try:
-                    k15 = _fetch_market_klines_scan(symbol, "15m", int(os.environ.get("KLINE_LIMIT_15M", "250")))
+                    k15 = _fresh_trigger_rows(symbol, int(os.environ.get("KLINE_LIMIT_15M", "250")))
                 except (BinanceRateLimitError, BingXRateLimitError) as exc:
                     d15_rate_limited = True
                     stats["trigger_data_failed"] += 1
@@ -7390,6 +7435,28 @@ def main() -> None:
                 # actually closed by the event timestamp. This removes future HTF
                 # information without changing the validator or detector formulas.
                 ctx_df = _frame_through_event_ts(raw_ctx_df, detected_at)
+                expected_htf = _htf_close_at_event(context_tf, detected_at)
+                if (not ctx_df.empty and finite_number(ctx_df["close_time"].iloc[-1]) != expected_htf):
+                    # An older close is not equivalent to the bar due at the event.
+                    try:
+                        _KLINE_REQUEST_CACHE.pop(_kline_request_cache_key(
+                            MARKET_DATA_SOURCE, symbol, context_tf, context_limit), None)
+                        fresh = _fetch_market_klines_scan(symbol, context_tf, context_limit)
+                        raw = pd.DataFrame(fresh)
+                        causal = _frame_through_event_ts(raw, detected_at)
+                        if (len(causal) < 60 or finite_number(causal["close_time"].iloc[-1]) != expected_htf):
+                            raise ValueError(f"missing {context_tf} close {expected_htf}")
+                        raw = attach_funding_series(attach_oi_series(add_cvd(raw),
+                            _load_oi_history().get(symbol)), _load_funding_history().get(symbol))
+                        ctx_df = _frame_through_event_ts(raw, detected_at)
+                        htf_context_cache[cache_key] = {"df": raw}
+                    except Exception as exc:
+                        _record_scan_error(stats, "htf_refresh")
+                        stats["rejected_context"] = stats.get("rejected_context", 0) + 1
+                        tf_stats["rejected_context"] = tf_stats.get("rejected_context", 0) + 1
+                        log.warning("[SIGNALS] %s %s %s HTF_CLOSE_MISSING: %s", direction, symbol, context_tf, exc)
+                        reject_candidate("HTF_CONTEXT", "HTF_CLOSE_MISSING", expected_close=expected_htf, error=str(exc))
+                        continue
                 if requires_div_context:
                     valid_ctx, ctx_reason, ctx_meta = validate_divergence_context(
                         ev, ctx_df, context_timeframe=context_tf,
@@ -7414,6 +7481,17 @@ def main() -> None:
             # absolute pre-order drift check.
             use_retest_trigger = _event_uses_15m_retest(ev, trigger_required=REQUIRE_TRIGGER)
             if REQUIRE_TRIGGER:
+                if finite_number(d15["close_time"].iloc[-1]) != _latest_15m_close():
+                    try:
+                        d15 = pd.DataFrame(_fresh_trigger_rows(symbol, int(os.environ.get("KLINE_LIMIT_15M", "250"))))
+                    except Exception as exc:
+                        d15 = None
+                        d15_rate_limited = isinstance(exc, (BinanceRateLimitError, BingXRateLimitError))
+                        stats["trigger_data_failed"] += 1
+                        _record_scan_error(stats, "trigger_15m_refresh")
+                        log.warning("[SIGNALS] %s %s 15m refresh failed: %s", direction, symbol, exc)
+                        reject_candidate("MARKET_DATA_15M", "REFRESH_FAILED", error=str(exc))
+                        continue
                 if use_retest_trigger:
                     fact = ev.get("event_fact") if isinstance(ev.get("event_fact"), dict) else {}
                     ref_level = _safe_float(fact.get("trigger_level"), 0.0)
@@ -7428,6 +7506,11 @@ def main() -> None:
                     )
                 else:
                     trigger_diag = diagnose_15m_trigger(d15, direction, event_detected_at_ts=detected_at, max_trigger_delay_min=MAX_TRIGGER_DELAY, min_vol_mult=1.05)
+                trigger_diag["expected_15m_close_ms"] = _latest_15m_close()
+                trigger_diag["received_15m_close_ms"] = int(d15["close_time"].iloc[-1])
+                log.info("[15M_CHECK] %s %s event=%s expected=%s received=%s selected=%s reason=%s",
+                         direction, symbol, event_id, trigger_diag["expected_15m_close_ms"],
+                         trigger_diag["received_15m_close_ms"], trigger_diag.get("trigger_bar_close_ts"), trigger_diag.get("reason"))
                 if not trigger_diag.get("ok"):
                     reason = trigger_diag.get("reason") or "failed"
                     _record_trigger_failure(stats, tf_stats, reason)
