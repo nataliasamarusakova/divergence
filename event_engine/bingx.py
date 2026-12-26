@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import hashlib
 import hmac
 import json
@@ -389,6 +390,15 @@ def _clear_open_orders_cooldown() -> None:
         pass
 
 
+# Scoped to execute_new_position; no deadline on protection or close orders.
+entry_guard = ContextVar("entry_guard", default=None)
+
+
+def _entry_expired():
+    check = entry_guard.get()
+    return check() if check is not None else None
+
+
 def _request(
     method: str,
     path: str,
@@ -471,6 +481,12 @@ def _request(
         if signed:
             _apply_request_timestamp(request_params)
 
+        if (method.upper() == "POST" and path == ORDER_PATH
+                and request_params.get("type") == "MARKET"
+                and not request_params.get("reduceOnly") and entry_guard.get() is not None):
+            blocked = _entry_expired()
+            if blocked:
+                return {"code": "LOCAL_TRIGGER_REJECTED", "msg": blocked}
         request_started = time.monotonic()
         response = None
         try:
@@ -1238,7 +1254,7 @@ def get_positions(
             raise RuntimeError(f"[BINGX] get_positions has invalid HTTP status metadata: {http_status!r}")
         if not 200 <= status_code < 300:
             raise RuntimeError(f"[BINGX] get_positions failed: HTTP status={status_code}")
-    if not isinstance(resp, dict) or resp.get("code") not in (0, "0"):
+    if not isinstance(resp, dict) or isinstance(resp.get("code"), bool) or resp.get("code") not in (0, "0"):
         code = resp.get("code") if isinstance(resp, dict) else "invalid_response"
         msg = resp.get("msg") if isinstance(resp, dict) else repr(resp)
         raise RuntimeError(f"[BINGX] get_positions failed: code={code} msg={msg}")
@@ -1253,6 +1269,8 @@ def get_positions(
             if not str(row.get("symbol") or "").strip():
                 raise ValueError(f"get_positions: row {index} has no symbol")
             try:
+                if isinstance(row.get("positionAmt"), bool):
+                    raise ValueError("boolean position size")
                 qty = float(row.get("positionAmt"))
             except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"get_positions: row {index} has invalid positionAmt") from exc
@@ -1304,7 +1322,7 @@ def get_open_orders_snapshot(
     diag = dict(request_metadata)
     diag.update(_response_envelope_diagnostics(resp, request_metadata))
 
-    if not isinstance(resp, dict) or resp.get("code") not in (0, "0"):
+    if not isinstance(resp, dict) or isinstance(resp.get("code"), bool) or resp.get("code") not in (0, "0"):
         error = resp.get("msg", "openOrders snapshot failed") if isinstance(resp, dict) else "invalid openOrders response"
         code = resp.get("code") if isinstance(resp, dict) else None
         try:
@@ -1433,7 +1451,7 @@ def _query_order(
     if not isinstance(resp, dict):
         return {"status": "error", "error": "malformed_order_response_envelope", "code": None}
     try:
-        response_code = int(resp.get("code"))
+        response_code = int(str(resp.get("code")).strip())
     except (TypeError, ValueError, OverflowError):
         response_code = None
     if response_code == 109421:
@@ -1454,6 +1472,18 @@ def _query_order(
     if not isinstance(order, dict) or not order:
         return {"status": "error", "error": "order response missing order object", "code": resp.get("code")}
 
+    returned_symbol = str(order.get("symbol") or "").strip().upper().replace("_", "-").replace("/", "-")
+    if returned_symbol and returned_symbol != bx:
+        return {"status": "error", "error": "order_response_symbol_mismatch"}
+    # A triggered child order may carry a different ID but must link to the parent.
+    returned_id = str(order.get("orderId") or order.get("orderID") or "").strip()
+    parent_id = str(order.get("triggerOrderId") or "").strip()
+    if order_id is not None and returned_id and str(order_id) not in (returned_id, parent_id):
+        return {"status": "error", "error": "order_response_id_mismatch"}
+    returned_client = str(order.get("clientOrderId") or order.get("clientOrderID") or "").strip()
+    if client_order_id and returned_client and returned_client.casefold() != str(client_order_id).casefold():
+        return {"status": "error", "error": "order_response_client_id_mismatch"}
+
     def _first_float(*keys: str) -> float:
         for key in keys:
             raw = order.get(key)
@@ -1461,7 +1491,7 @@ def _query_order(
                 continue
             try:
                 value = float(raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if math.isfinite(value):
                 return value
@@ -1499,7 +1529,7 @@ def _query_order(
         "trigger_price": trigger_price,
         "executed_qty": executed_qty,
         "orig_qty": orig_qty,
-        "client_order_id": str(order.get("clientOrderId", "")),
+        "client_order_id": returned_client,
         "raw_order": order,
     }
 
@@ -2570,7 +2600,12 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str, *, pre
         return True
 
     for open_attempt in range(2):
+        blocked = _entry_expired()
+        if blocked:
+            return {"status": "error", "error": blocked, "symbol": bx, "local_trigger_status": blocked}
         response = _request("POST", ORDER_PATH, params)
+        if isinstance(response, dict) and response.get("code") == "LOCAL_TRIGGER_REJECTED":
+            return {"status": "error", "error": response["msg"], "symbol": bx, "local_trigger_status": response["msg"]}
         transport_error = (
             isinstance(response, dict)
             and response.get("code") == -1
@@ -3296,7 +3331,7 @@ def get_position_directional(symbol: str, direction: str, *, close_connection: b
         resp = _request("GET", POSITION_PATH, {"symbol": bx_symbol}, close_connection=close_connection)
     except Exception as exc:
         return {"status": "error", "error": f"position_request_exception:{exc}", "symbol": bx_symbol}
-    if not isinstance(resp, dict) or resp.get("code") not in (0, "0"):
+    if not isinstance(resp, dict) or isinstance(resp.get("code"), bool) or resp.get("code") not in (0, "0"):
         error = resp.get("msg", resp) if isinstance(resp, dict) else resp
         return {"status": "error", "error": f"get_position failed: {error}", "symbol": bx_symbol}
 
@@ -3323,13 +3358,17 @@ def get_position_directional(symbol: str, direction: str, *, close_connection: b
     if not all(isinstance(row, dict) for row in positions):
         return {"status": "error", "error": "position_response_contains_non_object_row", "symbol": bx_symbol}
 
+    matched_symbol = False
     for position in positions:
         row_symbol = str(position.get("symbol") or bx_symbol).upper().replace("_", "-").replace("/", "-")
         if row_symbol != bx_symbol:
             continue
 
         raw_side = str(position.get("positionSide", "")).upper().strip()
+        matched_symbol = True
         raw_qty = position.get("positionAmt")
+        if isinstance(raw_qty, bool):
+            return {"status": "error", "error": "position_response_invalid_positionAmt", "symbol": bx_symbol}
         try:
             qty_signed = float(raw_qty)
         except (TypeError, ValueError, OverflowError):
@@ -3379,6 +3418,8 @@ def get_position_directional(symbol: str, direction: str, *, close_connection: b
             "price_status": "confirmed" if avg_price > 0 else "unknown",
         }
 
+    if positions and not matched_symbol:
+        return {"status": "error", "error": "position_response_symbol_mismatch", "symbol": bx_symbol}
     return {"status": "not_found", "symbol": bx_symbol, "positionSide": direction}
 
 
