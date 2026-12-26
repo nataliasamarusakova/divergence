@@ -115,7 +115,7 @@ jobs:
           DIAG_SYMBOL: ${{ steps.inputs.outputs.symbol }}
         run: |
           set -euo pipefail
-          python pine_sr_diagnostic.py --symbol "$DIAG_SYMBOL"
+          python pine_sr_diagnostic.py --symbol "$DIAG_SYMBOL" --details
 
       - name: Stop Binance WireProxy
         if: always()
