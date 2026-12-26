@@ -214,6 +214,7 @@ def get_cached_sr_snapshot(
         "timeframe": SR_TIMEFRAME,
         "interval_ms": SR_INTERVAL_MS,
         "source_interval": "4h",
+        "last_closed_ohlc": tuple(getattr(candles[-1], field) for field in ("open","high","low","close")),
         "closed_candle_count_4h": len(candles),
         "source_symbol": resolved["source_symbol"],
         "source_symbol_requested": resolved["requested_symbol"],

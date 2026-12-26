@@ -49,7 +49,7 @@ SECRET_KEY = os.environ.get("BINGX_SECRET_KEY", "").strip()
 BASE_URL = os.environ.get("BINGX_BASE_URL", "https://open-api-vst.bingx.com").rstrip("/")
 MARGIN_USDT = float(os.environ.get("BINGX_MARGIN_USDT", "1"))
 REQUIRE_MULTI_TP = os.environ.get("REQUIRE_MULTI_TP", os.environ.get("REJECT_SINGLE_TP", "false")).strip().lower() == "true"
-MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "0.85")))
+MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "0.68")))
 LEVERAGE = int(os.environ.get("BINGX_LEVERAGE", "10"))
 MAX_LEVERAGE = int(os.environ.get("BINGX_MAX_LEVERAGE", "10"))
 
@@ -2387,6 +2387,16 @@ def preflight_market_entry(
     *, min_effective_weighted_rr: float | None = None, sizing_price: float | None = None,
 ) -> dict[str, Any]:
     """Size a new entry and prove its two TP legs are executable before MARKET."""
+    stop_loss_pct = _safe_float(stop_loss_pct)
+    if str(direction).upper() not in {"LONG", "SHORT"} or not 0 < stop_loss_pct < 100:
+        return {"status": "rejected", "error": "invalid_direction_or_stop", "symbol": symbol}
+    if not isinstance(tp_levels, list) or not tp_levels or any(
+        not isinstance(x, dict) or _safe_float(x.get("close_fraction")) <= 0
+        or _safe_float(x.get("pnl_pct")) <= 0
+        or (str(direction).upper() == "SHORT" and _safe_float(x.get("pnl_pct")) >= 100)
+        for x in tp_levels
+    ):
+        return {"status": "rejected", "error": "invalid_tp_levels", "symbol": symbol}
     bx = to_bx_symbol(symbol)
     contract = get_contract(symbol) or {}
     if not bx or not contract_exists(symbol):
@@ -2398,10 +2408,12 @@ def preflight_market_entry(
         max_leverage = int(contract.get("maxShortLeverage" if str(direction).upper() == "SHORT" else "maxLongLeverage") or contract.get("maxLeverage") or MAX_LEVERAGE)
     except (TypeError, ValueError, OverflowError) as exc:
         return {"status": "rejected", "error": f"invalid_contract_parameters:{exc}", "symbol": bx}
-    if precision < 0 or min_qty < 0 or min_notional < 0:
+    if (precision < 0 or not math.isfinite(min_qty) or not math.isfinite(min_notional)
+            or min_qty < 0 or min_notional < 0 or max_leverage <= 0):
         return {"status": "rejected", "error": "invalid_contract_minimums_or_precision", "symbol": bx}
     sizing_price = sizing_price if sizing_price is not None else _current_close_price(symbol)
-    if sizing_price is None or not math.isfinite(float(sizing_price)) or float(sizing_price) <= 0:
+    sizing_price = _safe_float(sizing_price)
+    if sizing_price <= 0:
         return {"status": "rejected", "error": "live_sizing_price_unavailable", "symbol": bx}
     leverage = min(LEVERAGE, MAX_LEVERAGE, max_leverage)
     raw_qty = (MARGIN_USDT * leverage) / max(float(sizing_price), 1e-12)
@@ -2440,7 +2452,7 @@ def preflight_market_entry(
     rr_floor = _safe_float(min_effective_weighted_rr, MIN_EFFECTIVE_WEIGHTED_RR) if min_effective_weighted_rr is not None else MIN_EFFECTIVE_WEIGHTED_RR
     # 0.01 RR tolerance accounts only for the final precision step; it does not
     # permit switching to a single TP or changing the target ladder.
-    if rr_floor > 0 and (effective_rr is None or effective_rr + 0.01 < rr_floor):
+    if effective_rr is None or not math.isfinite(effective_rr) or effective_rr + 0.01 < rr_floor:
         return {"status": "rejected", **base, "tp_quantities": quantities,
                 "effective_weighted_rr": effective_rr, "minimum_effective_weighted_rr": rr_floor,
                 "error": "effective_weighted_rr_below_preflight_floor"}
@@ -2458,8 +2470,8 @@ def open_market(symbol: str, direction: str, price: float, trade_id: str, *, pre
                 or len(preflight_result.get("tp_quantities") or []) != 2):
             return {"status": "error", "error": "required_two_tp_preflight_missing_or_invalid", "symbol": symbol}
         rr_value = _safe_float(preflight_result.get("effective_weighted_rr"), 0.0)
-        rr_floor = _safe_float(preflight_result.get("minimum_effective_weighted_rr"), 0.0)
-        if rr_floor > 0 and (rr_value <= 0 or rr_value + 0.01 < rr_floor):
+        rr_floor = max(MIN_EFFECTIVE_WEIGHTED_RR, _safe_float(preflight_result.get("minimum_effective_weighted_rr")))
+        if rr_value <= 0 or rr_value + 0.01 < rr_floor:
             return {"status": "error", "error": "effective_weighted_rr_below_preflight_floor", "symbol": symbol,
                     "tp_preflight": preflight_result}
 

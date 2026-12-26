@@ -1586,6 +1586,14 @@ def diagnose_15m_retest_trigger(df15: pd.DataFrame, direction: str, reference_le
         else:
             out["reason"] = "invalid_direction"
             return out
+        if invalidated:
+            # No earlier trigger may survive a subsequent breach within the retest window.
+            out.update(reason="retest_invalidated", invalidated_through_ts=ts)
+            return out
+        if retest and vol_ratio < volume_mult and out["reason"] != "volume_failed":
+            out.update(reason="volume_failed", volume_ratio=round(vol_ratio, 6), required_volume=volume_mult)
+        elif out["reason"] == "no_retest_window":
+            out["reason"] = "retest_not_confirmed"
         if retest and vol_ratio >= volume_mult:
             out.update({"ok": True, "reason": "retest_passed", "trigger_bar_close_ts": ts,
                         "trigger_price": float(cur["close"]), "trigger_delay_min": round(delay, 3), "volume_ratio": round(vol_ratio, 6)})
