@@ -102,7 +102,7 @@ def discover_symbols(data_dir: Path) -> tuple[list[str], dict[str, int]]:
     archive_files = sorted(archive_dir.glob("*.jsonl.gz")) if archive_dir.exists() else []
     for source in sources:
         for record in _read_jsonl(source):
-            if any(token in " ".join(_walk_strings(record)) for token in ("SR_3H_DIRECTIONAL_REJECTED", "SR_4H_DIRECTIONAL_REJECTED")):
+            if ("SR_4H_DIRECTIONAL_REJECTED" in " ".join(_walk_strings(record))):
                 symbol = str(record.get("symbol") or "").strip().upper()
                 if symbol:
                     sr_symbols.add(symbol)
@@ -116,7 +116,7 @@ def discover_symbols(data_dir: Path) -> tuple[list[str], dict[str, int]]:
                     except json.JSONDecodeError:
                         logging.warning("Skipping malformed JSONL %s:%d", source, line_no)
                         continue
-                    if isinstance(record, dict) and any(token in " ".join(_walk_strings(record)) for token in ("SR_3H_DIRECTIONAL_REJECTED", "SR_4H_DIRECTIONAL_REJECTED")):
+                    if isinstance(record, dict) and ("SR_4H_DIRECTIONAL_REJECTED" in " ".join(_walk_strings(record))):
                         symbol = str(record.get("symbol") or "").strip().upper()
                         if symbol:
                             sr_symbols.add(symbol)
