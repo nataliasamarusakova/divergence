@@ -102,7 +102,7 @@ def discover_symbols(data_dir: Path) -> tuple[list[str], dict[str, int]]:
     archive_files = sorted(archive_dir.glob("*.jsonl.gz")) if archive_dir.exists() else []
     for source in sources:
         for record in _read_jsonl(source):
-            if "SR_3H_DIRECTIONAL_REJECTED" in " ".join(_walk_strings(record)):
+            if any(token in " ".join(_walk_strings(record)) for token in ("SR_3H_DIRECTIONAL_REJECTED", "SR_4H_DIRECTIONAL_REJECTED")):
                 symbol = str(record.get("symbol") or "").strip().upper()
                 if symbol:
                     sr_symbols.add(symbol)
@@ -116,7 +116,7 @@ def discover_symbols(data_dir: Path) -> tuple[list[str], dict[str, int]]:
                     except json.JSONDecodeError:
                         logging.warning("Skipping malformed JSONL %s:%d", source, line_no)
                         continue
-                    if isinstance(record, dict) and "SR_3H_DIRECTIONAL_REJECTED" in " ".join(_walk_strings(record)):
+                    if isinstance(record, dict) and any(token in " ".join(_walk_strings(record)) for token in ("SR_3H_DIRECTIONAL_REJECTED", "SR_4H_DIRECTIONAL_REJECTED")):
                         symbol = str(record.get("symbol") or "").strip().upper()
                         if symbol:
                             sr_symbols.add(symbol)
@@ -235,7 +235,7 @@ def export_archive(
         )
     if discovery_counts.get("sr_reject_record_count", 0) < 757:
         completeness_warnings.append(
-            f"Only {discovery_counts.get('sr_reject_record_count', 0)} SR_3H_DIRECTIONAL_REJECTED rows were found in available logs; 757 aligned rejects were expected for the requested audit."
+            f"Only {discovery_counts.get('sr_reject_record_count', 0)} SR directional rejected rows were found in available logs; 757 aligned rejects were expected for the requested audit."
         )
     manifest: dict[str, Any] = {
         "format": "csv-in-tar.gz",
