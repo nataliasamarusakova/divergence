@@ -56,12 +56,12 @@ jobs:
       TREND_FILTER_REQUIRE_PERSISTENCE: "false"
       # Reject only when an opposing zone blocks TP1; a farther zone leaves
       # room to take partial profit and move the remaining stop to breakeven.
-      SR_3H_DIRECTIONAL_GATE_ENABLED: "false"
+      SR_4H_DIRECTIONAL_GATE_ENABLED: "false"
       AJAY_SR_ROOM_ENABLED: "true"
       AJAY_SR_ROOM_MODE: "enforce"
       AJAY_SR_REQUIRE_DATA: "true"
-      # Parameters for the 3H TP1-room gate.
-      AJAY_SR_KLINE_LIMIT_1H: "1000"
+      # Parameters for the 4H TP1-room gate.
+      AJAY_SR_KLINE_LIMIT_4H: "500"
       AJAY_SR_SWING_LENGTH: "10"
       AJAY_SR_HISTORY_TO_KEEP: "20"
       AJAY_SR_BOX_WIDTH: "2.5"
@@ -70,7 +70,7 @@ jobs:
       AJAY_SR_TARGET_BUFFER_PCT: "0.05"
       AJAY_SR_TARGET_BUFFER_R: "0.10"
       AJAY_SR_SUPPORT_CONTEXT_MAX_R: "3.0"
-      AJAY_SR_MAX_DATA_AGE_MIN: "190"
+      AJAY_SR_MAX_DATA_AGE_MIN: "250"
       MAX_SR_DATA_REJECTIONS: "3"
       ENTRY_WEAK_ENGINE_BLOCK_ENABLED: "false"
       ENTRY_BLOCKED_EVENT_TYPES: ""
@@ -81,7 +81,7 @@ jobs:
       # New positions require two executable TP legs; failed post-fill verification triggers controlled rollback.
       REJECT_SINGLE_TP: "true"
       REQUIRE_MULTI_TP: "true"
-      MIN_EFFECTIVE_WEIGHTED_RR: "1.05"
+      MIN_EFFECTIVE_WEIGHTED_RR: "0.85"
       FIXED_STOP_LOSS_PCT: "7.00"
       REJECT_ATR_RISK_CLIP: "false"
       MAX_ENTRY_RISK_PCT: "7.00"
