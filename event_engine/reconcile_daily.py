@@ -315,7 +315,7 @@ def _ensure_runtime_state_initialized(
     return active, active_error, {"status": status, **marker}
 
 
-def _load_income_pending_state(path: Path) -> tuple[dict[str, dict], str | None, bool]:
+def _load_income_pending_state(path: Path, queue: list | None = None) -> tuple[dict[str, dict], str | None, bool]:
     """Load persisted null-income grace timestamps without repairing corruption."""
     if not path.exists():
         return {}, None, False
@@ -333,11 +333,16 @@ def _load_income_pending_state(path: Path) -> tuple[dict[str, dict], str | None,
         if isinstance(since, bool) or not isinstance(since, int) or since <= 0:
             return {}, f"income_pending_state_timestamp_invalid:{key}", True
         pending[key] = dict(item)
+    saved = value.get("rotation", [])
+    if not isinstance(saved, list) or not all(isinstance(x, str) for x in saved):
+        return {}, "income_rotation_invalid", True
+    if queue is not None:
+        queue.extend(dict.fromkeys(saved))
     return pending, None, True
 
 
-def _save_income_pending_state(path: Path, pending: dict[str, dict]) -> None:
-    _write_json_state(path, {"version": 1, "pending": pending})
+def _save_income_pending_state(path: Path, pending: dict[str, dict], rotation: list) -> None:
+    _write_json_state(path, {"version": 1, "pending": pending, "rotation": rotation})
 
 
 def _is_closed_or_confirmed_gone_trade(trade: dict) -> bool:
@@ -700,8 +705,11 @@ def _repeat_alert_suppressed(discrepancies: list[dict], path: Path, now_ms: int)
     except (OSError, json.JSONDecodeError):
         saved = {}
     signature = _alert_signature(discrepancies)
-    if saved.get("signature") == signature:
-        last_sent = int(saved.get("last_sent_ts_ms", 0) or 0)
+    if isinstance(saved, dict) and saved.get("signature") == signature:
+        try:
+            last_sent = int(saved.get("last_sent_ts_ms", 0) or 0)
+        except (ValueError, TypeError, OverflowError):
+            return False, "invalid_alert_timestamp"
         age_sec = (now_ms - last_sent) / 1000.0 if last_sent > 0 else float("inf")
         if 0 <= age_sec < ALERT_REPEAT_SUPPRESSION_SEC:
             return True, f"unchanged_discrepancy_suppressed_for_{int(ALERT_REPEAT_SUPPRESSION_SEC)}s"
@@ -722,7 +730,45 @@ def _mark_alert_sent(discrepancies: list[dict], path: Path, now_ms: int) -> None
         print(f"[DAILY_RECONCILIATION] Could not persist alert suppression state: {exc}", file=sys.stderr)
 
 
+def _validate_daily_income(income, symbol, start, end):
+    if not isinstance(income, dict) or income.get("status") != "ok" or income.get("complete") is not True:
+        return income
+    def fail(reason):
+        return dict(status="error", complete=False, records=[], error=reason)
+    if not isinstance(income.get("records"), list):
+        return fail("income_records_invalid")
+    for row in income["records"]:
+        if not isinstance(row, dict):
+            return fail("income_record_invalid")
+        kind = str(row.get("income_type") or "").upper()
+        if kind == "TRANSFER":
+            continue
+        if not row.get("symbol") or _canonical_position_symbol(row["symbol"]) != symbol:
+            return fail("income_record_symbol_mismatch")
+        if kind not in {"REALIZED_PNL", "TRADING_FEE", "FUNDING_FEE", "INSURANCE_CLEAR",
+                        "ADL", "SYSTEM_DEDUCTION", "GTD_PRICE"}:
+            return fail("income_type_unrecognized")
+        if str(row.get("asset") or "").upper() != "USDT":
+            return fail("income_asset_unrecognized")
+        try:
+            if isinstance(row.get("amount"), bool) or not math.isfinite(float(row.get("amount"))):
+                return fail("income_amount_invalid")
+            if "time" in row and not start <= int(row["time"]) <= end:
+                return fail("income_time_out_of_range")
+        except (ValueError, TypeError, OverflowError):
+            return fail("income_amount_or_time_invalid")
+    return income
+
+
 def _discrepancy_message_detail(item: dict) -> str:
+    if item.get("code") == "DAILY_INCOME_QUERY_INCOMPLETE":
+        raw = str(item.get("detail", ""))
+        age = re.search(r"null_data_pending_for_sec=(\d+)", raw)
+        if age:
+            fallback = re.search(r"account_wide_fallback=([^; ]+)", raw)
+            cause = fallback.group(1)[:90] if fallback else "unavailable"
+            return (f"{item.get('symbol', '?')}: data=null, {age.group(1)} s. "
+                    f"Account fallback: {cause}. Income UNKNOWN, not zero. See health.jsonl.")
     if item.get("code") == "ACTIVE_POSITION_QTY_OR_IDENTITY_MISMATCH":
         detail = (
             f"{item.get('symbol', '?')} {item.get('direction', '?')}: "
@@ -1556,7 +1602,8 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
     income_summaries: dict[str, dict] = {}
     account_wide_income: dict[str, Any] | None = None
     account_wide_income_attempted = False
-    income_pending, income_pending_error, income_pending_file_exists = _load_income_pending_state(income_pending_path)
+    rotation = []
+    income_pending, income_pending_error, income_pending_file_exists = _load_income_pending_state(income_pending_path, rotation)
     income_pending_dirty = False
     pending_income_symbols: set[str] = set()
     expired_income_symbols: set[str] = set()
@@ -1576,7 +1623,15 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
         for key in stale_keys:
             del income_pending[key]
             income_pending_dirty = True
-    for symbol, _count in candidate_symbols.most_common(MAX_INCOME_SYMBOLS):
+    # FIFO across independent Actions runners. Only current candidates can be queried.
+    queue = [sym for sym in rotation if sym in candidate_symbols]
+    ranked = [sym for sym, _ in candidate_symbols.most_common()]
+    queue.extend(sym for sym in ranked if sym not in queue and income_pending_key_prefix + sym in income_pending)
+    queue.extend(sym for sym in ranked if sym not in queue)
+    selected, deferred = queue[:MAX_INCOME_SYMBOLS], queue[MAX_INCOME_SYMBOLS:]
+    next_rotation = deferred + selected
+    income_pending_dirty |= next_rotation != rotation
+    for symbol in selected:
         income: dict[str, Any] = {"status": "error", "error": "income_query_not_attempted", "complete": False, "records": []}
         attempts = 0
         for attempt in range(INCOME_RETRIES + 1):
@@ -1594,6 +1649,7 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
                 # One bounded retry helps with brief API latency spikes without
                 # turning read-only reconciliation into an unbounded request loop.
                 time.sleep(min(0.25 * (attempt + 1), 0.5))
+        income = _validate_daily_income(income, symbol, day_start, max(day_start + 1, now_ms))
         # Some BingX VST responses return code=0 with data=null when the
         # symbol-filtered user/income query has no symbol-scoped payload. The
         # API supports an account-wide query without `symbol`; try it once per
@@ -1634,7 +1690,7 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
                             continue
                         break
                 if isinstance(account_wide_income, dict) and account_wide_income.get("status") == "ok" and account_wide_income.get("complete") is True:
-                    income = bingx.filter_income_history_by_symbol(account_wide_income, symbol)
+                    income = _validate_daily_income(bingx.filter_income_history_by_symbol(account_wide_income, symbol), symbol, day_start, max(day_start + 1, now_ms))
                 elif isinstance(account_wide_income, dict):
                     fallback_error = account_wide_income.get("error", "account_wide_income_incomplete")
                     fallback_diagnostics = {
@@ -1777,10 +1833,14 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
                     "bot_confirmed_trade_totals": local_confirmed, "component_deltas": component_deltas,
                     "detail": "Warning only: account aggregate may include non-bot/manual trades and other open positions.",
                 })
+    # Preserve outstanding null results between turns of the queue.
+    held = {key[len(income_pending_key_prefix):] for key in income_pending
+            if key.startswith(income_pending_key_prefix)} - set(selected)
+    pending_income_symbols.update(held)
     income_pending_write_error = None
     if income_pending_error is None and (income_pending_dirty or not income_pending_file_exists):
         try:
-            _save_income_pending_state(income_pending_path, income_pending)
+            _save_income_pending_state(income_pending_path, income_pending, next_rotation)
         except OSError as exc:
             income_pending_write_error = f"income_pending_state_write_error:{type(exc).__name__}:{exc}"
             report["discrepancies"].append({
@@ -1812,10 +1872,13 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
     report["checks"]["daily_exchange_income_aggregates"] = {
         "status": (
             "WARNING" if any(x.get("status") == "ERROR" for x in income_summaries.values())
-            else "PENDING" if any(x.get("status") == "PENDING" for x in income_summaries.values())
+            else "PENDING" if held or any(x.get("status") == "PENDING" for x in income_summaries.values())
             else "OK" if income_summaries else "NOT_NEEDED"
         ),
         "symbols_checked": income_summaries,
+        "symbols_deferred": deferred,
+        "candidate_count": len(candidate_symbols),
+        "pending_not_rechecked": sorted(held),
         "scope": "account+symbol aggregate; never used to attribute per-position net PnL",
     }
 

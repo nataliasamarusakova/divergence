@@ -14,7 +14,7 @@ def finite_number(raw):
 
 def short_reversal(event_type):
     kind = str(event_type or "").upper().strip()
-    return (kind in {"BREAKER_BLOCK_BEARISH", "CRT_BEARISH",
+    return (kind in {"SUPPLY_REJECTION_SHORT_4H", "BREAKER_BLOCK_BEARISH", "CRT_BEARISH",
                      "LIQUIDITY_SWEEP_RECLAIM", "SFP_BEARISH"}
             or kind.startswith(("REGULAR_BEARISH_", "HIDDEN_BEARISH_"))
             or (kind.startswith("HARMONIC_") and kind.endswith("_SHORT")))

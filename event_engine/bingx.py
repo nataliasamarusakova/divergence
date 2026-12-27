@@ -49,7 +49,7 @@ SECRET_KEY = os.environ.get("BINGX_SECRET_KEY", "").strip()
 BASE_URL = os.environ.get("BINGX_BASE_URL", "https://open-api-vst.bingx.com").rstrip("/")
 MARGIN_USDT = float(os.environ.get("BINGX_MARGIN_USDT", "1"))
 REQUIRE_MULTI_TP = os.environ.get("REQUIRE_MULTI_TP", os.environ.get("REJECT_SINGLE_TP", "false")).strip().lower() == "true"
-MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "0.68")))
+MIN_EFFECTIVE_WEIGHTED_RR = max(0.0, float(os.environ.get("MIN_EFFECTIVE_WEIGHTED_RR", "0.74")))
 LEVERAGE = int(os.environ.get("BINGX_LEVERAGE", "10"))
 MAX_LEVERAGE = int(os.environ.get("BINGX_MAX_LEVERAGE", "10"))
 
@@ -1614,6 +1614,7 @@ def is_income_history_null_data_shape(response: Any) -> bool:
         and response.get("error") == "income_history_unexpected_data_shape"
         and response.get("response_code") in (0, "0")
         and response.get("response_data_type") == "NoneType"
+        and ("response_keys" not in response or (isinstance(response["response_keys"], list) and "data" in response["response_keys"]))
     ):
         return False
     http_status = response.get("http_status")
