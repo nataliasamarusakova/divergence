@@ -691,43 +691,53 @@ def _alert_signature(discrepancies: list[dict]) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def _repeat_alert_suppressed(discrepancies: list[dict], path: Path, now_ms: int) -> tuple[bool, str]:
-    if not discrepancies:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return False, "no_discrepancies"
-    if ALERT_REPEAT_SUPPRESSION_SEC <= 0:
-        return False, "suppression_disabled"
+def _recent_alerts(path, now_ms):
     try:
-        saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, json.JSONDecodeError):
-        saved = {}
-    signature = _alert_signature(discrepancies)
-    if isinstance(saved, dict) and saved.get("signature") == signature:
-        try:
-            last_sent = int(saved.get("last_sent_ts_ms", 0) or 0)
-        except (ValueError, TypeError, OverflowError):
-            return False, "invalid_alert_timestamp"
-        age_sec = (now_ms - last_sent) / 1000.0 if last_sent > 0 else float("inf")
-        if 0 <= age_sec < ALERT_REPEAT_SUPPRESSION_SEC:
-            return True, f"unchanged_discrepancy_suppressed_for_{int(ALERT_REPEAT_SUPPRESSION_SEC)}s"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = saved.get("sent") if isinstance(saved, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    return {key: value for key, value in entries.items()
+            if isinstance(value, dict) and isinstance(value.get("income_symbol"), (str, type(None))) and type(value.get("ts")) is int
+            and 0 <= now_ms - value["ts"] < ALERT_REPEAT_SUPPRESSION_SEC * 1000}
+
+
+def _save_alerts(path, entries):
+    try:
+        if entries:
+            _write_json_state(path, {"sent": entries})
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"[DAILY_RECONCILIATION] Alert state write failed: {exc}", file=sys.stderr)
+
+
+def _due_alerts(items, path, now_ms, checked):
+    # A deferred contract has no new result. Only a checked symbol can clear its alert.
+    recent = _recent_alerts(path, now_ms)
+    current = {_alert_signature([item]) for item in items}
+    keep = {key: value for key, value in recent.items() if key in current or
+            (value.get("income_symbol") and value["income_symbol"] not in checked)}
+    if keep != recent or (not keep and path.exists()):
+        _save_alerts(path, keep)
+    return [item for item in items if _alert_signature([item]) not in keep]
+
+
+def _repeat_alert_suppressed(discrepancies, path, now_ms):
+    due = _due_alerts(discrepancies, path, now_ms, {})
+    if discrepancies and not due:
+        return True, f"unchanged_discrepancy_suppressed_for_{int(ALERT_REPEAT_SUPPRESSION_SEC)}s"
     return False, "new_or_changed_discrepancy"
 
 
 def _mark_alert_sent(discrepancies: list[dict], path: Path, now_ms: int) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps({
-            "signature": _alert_signature(discrepancies),
-            "last_sent_ts_ms": int(now_ms),
-        }, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        # Notification dedup is optional telemetry; it must not interrupt reconciliation.
-        print(f"[DAILY_RECONCILIATION] Could not persist alert suppression state: {exc}", file=sys.stderr)
+    entries = _recent_alerts(path, now_ms)
+    for item in discrepancies:
+        sym = item.get("symbol") if item.get("code") == "DAILY_INCOME_QUERY_INCOMPLETE" else None
+        entries[_alert_signature([item])] = {"ts": int(now_ms), "income_symbol": sym}
+    _save_alerts(path, entries)
 
 
 def _validate_daily_income(income, symbol, start, end):
@@ -748,8 +758,10 @@ def _validate_daily_income(income, symbol, start, end):
         if kind not in {"REALIZED_PNL", "TRADING_FEE", "FUNDING_FEE", "INSURANCE_CLEAR",
                         "ADL", "SYSTEM_DEDUCTION", "GTD_PRICE"}:
             return fail("income_type_unrecognized")
-        if str(row.get("asset") or "").upper() != "USDT":
-            return fail("income_asset_unrecognized")
+        if not bingx.is_settlement_asset(row.get("asset")):
+            asset = str(row.get("asset") or "").strip().upper()
+            label = asset if re.fullmatch("[A-Z0-9]{1,12}", asset) else ("MISSING" if not asset else "INVALID")
+            return {**fail("income_asset_unrecognized"), "reported_asset": label, "income_kind": kind}
         try:
             if isinstance(row.get("amount"), bool) or not math.isfinite(float(row.get("amount"))):
                 return fail("income_amount_invalid")
@@ -763,6 +775,11 @@ def _validate_daily_income(income, symbol, start, end):
 def _discrepancy_message_detail(item: dict) -> str:
     if item.get("code") == "DAILY_INCOME_QUERY_INCOMPLETE":
         raw = str(item.get("detail", ""))
+        diag = item.get("response_diagnostics") or {}
+        if raw.startswith("income_asset_unrecognized") and isinstance(diag, dict):
+            return (f"{item.get('symbol', '?')}: income_asset_unrecognized "
+                    f"asset={diag.get('reported_asset', 'UNKNOWN')} type={diag.get('income_kind', '?')}. "
+                    "Income UNKNOWN, not zero.")
         age = re.search(r"null_data_pending_for_sec=(\d+)", raw)
         if age:
             fallback = re.search(r"account_wide_fallback=([^; ]+)", raw)
@@ -1719,6 +1736,7 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
                 # fingerprint. The stable fields below identify the API failure
                 # without making every retry look like a new incident.
                 response_diagnostic_keys = (
+                    "reported_asset", "income_kind",
                     "response_type", "response_code", "response_msg",
                     "response_keys", "response_data_type", "http_status",
                     "endpoint", "method", "request_host", "response_content_type",
@@ -1793,7 +1811,7 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
             income_pending_dirty = True
         totals = {"realized_pnl": 0.0, "trading_fees": 0.0, "funding_fees": 0.0, "other_known": 0.0, "records": len(income.get("records", [])), "attempts": attempts}
         for row in income.get("records", []):
-            if not isinstance(row, dict) or str(row.get("asset") or "").upper() != "USDT":
+            if not isinstance(row, dict) or not bingx.is_settlement_asset(row.get("asset")):
                 continue
             try:
                 amount = float(row.get("amount"))
@@ -1811,6 +1829,8 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
             elif kind in {"INSURANCE_CLEAR", "ADL", "SYSTEM_DEDUCTION", "GTD_PRICE"}:
                 totals["other_known"] += amount
         income_net = sum(totals[key] for key in ("realized_pnl", "trading_fees", "funding_fees", "other_known"))
+        totals["reported_assets"] = sorted({str(r.get("asset")).strip().upper() for r in income["records"]
+                                            if str(r.get("income_type")).upper() != "TRANSFER"})
         totals["aggregate_net"] = income_net
         totals["source_scope"] = (
             "ACCOUNT_WIDE_FILTERED_BY_SYMBOL_DAILY_AGGREGATE_NOT_PER_POSITION"
@@ -1899,7 +1919,9 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
             if str(item.get("level", "WARNING")).upper() in {"WARNING", "CRITICAL"}
         ]
     if notify:
-        suppress, suppression_reason = _repeat_alert_suppressed(alert_discrepancies, alert_state_path, now_ms)
+        due = _due_alerts(alert_discrepancies, alert_state_path, now_ms, income_summaries)
+        suppress = bool(alert_discrepancies and not due)
+        suppression_reason = "unchanged_discrepancy" if suppress else "new_or_changed_discrepancy"
         if alert_discrepancies and suppress:
             report["notification"] = {"status": "SUPPRESSED_REPEAT", "reason": suppression_reason}
         elif alert_discrepancies:
@@ -1908,7 +1930,8 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
                 f"Build: <code>{html.escape(str(report.get('build_version', 'UNKNOWN')), quote=False)}</code>",
                 f"UTC day: <code>{html.escape(str(report['utc_day']), quote=False)}</code>",
             ]
-            for item in alert_discrepancies[:12]:
+            due.sort(key=lambda i: i.get("level") != "CRITICAL")
+            for item in due[:12]:
                 detail = _discrepancy_message_detail(item)
                 lines.append(f"• <b>{html.escape(str(item.get('level', 'WARNING')), quote=False)}</b> {html.escape(str(item.get('code', 'UNKNOWN')), quote=False)}: <code>{html.escape(str(detail)[:350], quote=False)}</code>")
             lines.append("Exchange read-only check; persists local reconciliation metadata only. It does not place/cancel orders or block a later run.")
@@ -1919,7 +1942,7 @@ def run_reconciliation(*, now_ms: int | None = None, data_dir: Path | None = Non
                     for result in delivery.values()
                 )
                 if delivered:
-                    _mark_alert_sent(alert_discrepancies, alert_state_path, now_ms)
+                    _mark_alert_sent(due[:12], alert_state_path, now_ms)
                     report["notification"] = {"status": "SENT", "reason": suppression_reason}
                 else:
                     # A failed/missing Telegram delivery must not start the repeat

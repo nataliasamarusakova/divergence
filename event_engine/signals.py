@@ -346,7 +346,7 @@ def detect_macd_4h(df: pd.DataFrame, symbol: str, timeframe: str = "4h") -> list
             return []
         d[col] = pd.to_numeric(d[col], errors="coerce")
     d = d.dropna(subset=["close", "high", "low", "close_time"]).reset_index(drop=True)
-    if len(d) < 80:
+    if len(d) != len(df) or len(d) < 220:
         return []
     d = add_macd(d)
     d = add_ema(d, (200,))
@@ -805,7 +805,7 @@ def detect_order_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h', loo
             continue
 
         prior_highs = [i for i in swing_highs if i + pivot_right < bos_i]
-        if prior_highs:
+        if prior_highs and float(d['close'].iloc[bos_i]) > float(d['open'].iloc[bos_i]):
             sh = prior_highs[-1]
             bos_level = float(d['high'].iloc[sh])
             # A confirmed swing high is no longer a fresh BOS level after an
@@ -835,7 +835,7 @@ def detect_order_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h', loo
                             }, pivot_1_ts=int(d['close_time'].iloc[sh]))]
 
         prior_lows = [i for i in swing_lows if i + pivot_right < bos_i]
-        if prior_lows:
+        if prior_lows and float(d['close'].iloc[bos_i]) < float(d['open'].iloc[bos_i]):
             sl = prior_lows[-1]
             bos_level = float(d['low'].iloc[sl])
             # Mirror the bullish guard: do not reuse a swing low after an
@@ -1034,7 +1034,7 @@ def detect_breaker_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h', l
         else:
             prior_close_through = True
             swing_high = 0.0
-        if prior_highs and not prior_close_through and float(d['close'].iloc[bos_i]) > swing_high + 0.05 * atr:
+        if prior_highs and float(d['close'].iloc[bos_i]) > float(d['open'].iloc[bos_i]) and not prior_close_through and float(d['close'].iloc[bos_i]) > swing_high + 0.05 * atr:
             ob_i = next((k for k in range(bos_i-1, max(search_start, bos_i-8), -1)
                          if float(d['close'].iloc[k]) < float(d['open'].iloc[k])), None)
             if ob_i is not None:
@@ -1099,7 +1099,7 @@ def detect_breaker_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h', l
         else:
             prior_close_through = True
             swing_low = 0.0
-        if prior_lows and not prior_close_through and float(d['close'].iloc[bos_i]) < swing_low - 0.05 * atr:
+        if prior_lows and float(d['close'].iloc[bos_i]) < float(d['open'].iloc[bos_i]) and not prior_close_through and float(d['close'].iloc[bos_i]) < swing_low - 0.05 * atr:
             ob_i = next((k for k in range(bos_i-1, max(search_start, bos_i-8), -1)
                          if float(d['close'].iloc[k]) > float(d['open'].iloc[k])), None)
             if ob_i is not None:
@@ -1207,8 +1207,12 @@ def detect_mitigation_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h'
                 breaks = [k for k in range(higher_low_i + 1, last) if float(d['close'].iloc[k]) > high_level]
                 if not breaks:
                     continue
-                bos_i = next((k for k in breaks if _body_displacement_ok(k)[0]), None)
-                if bos_i is None or bos_i <= higher_low_i + 1:
+                # The first close through structure consumes the level. A later
+                # expansion is not a new break. Both right bars must precede BOS.
+                bos_i = breaks[0]
+                if (not _confirmed_before(higher_low_i, bos_i)
+                        or float(d['close'].iloc[bos_i]) <= float(d['open'].iloc[bos_i])
+                        or not _body_displacement_ok(bos_i)[0]):
                     continue
                 post_lo = float(d['low'].iloc[higher_low_i + 1:bos_i].min()) if bos_i > higher_low_i + 1 else float('inf')
                 if post_lo <= low_level:
@@ -1266,8 +1270,12 @@ def detect_mitigation_block(df: pd.DataFrame, symbol: str, timeframe: str = '1h'
                 breaks = [k for k in range(lower_high_i + 1, last) if float(d['close'].iloc[k]) < low_level]
                 if not breaks:
                     continue
-                bos_i = next((k for k in breaks if _body_displacement_ok(k)[0]), None)
-                if bos_i is None or bos_i <= lower_high_i + 1:
+                # The first close through structure consumes the level. A later
+                # expansion is not a new break. Both right bars must precede BOS.
+                bos_i = breaks[0]
+                if (not _confirmed_before(lower_high_i, bos_i)
+                        or float(d['close'].iloc[bos_i]) >= float(d['open'].iloc[bos_i])
+                        or not _body_displacement_ok(bos_i)[0]):
                     continue
                 post_hi = float(d['high'].iloc[lower_high_i + 1:bos_i].max()) if bos_i > lower_high_i + 1 else float('-inf')
                 if post_hi >= high_level:
@@ -1427,16 +1435,18 @@ def detect_liquidation_cascade_fvg(
         return []
     if timeframe.lower() == '4h' and impulse_pct < min_impulse_pct_4h:
         return []
-    oi = float(getattr(row, 'oi', 0) or 0)
-    if oi <= 0:
-        return []
-    liq_short = float(getattr(row, 'liq_short24', 0) or 0)
-    liq_long = float(getattr(row, 'liq_long24', 0) or 0)
     direction = 'LONG' if move > 0 else 'SHORT' if move < 0 else ''
     if not direction:
         return []
-    liq_ratio = (liq_short if direction == 'LONG' else liq_long) / oi
-    if liq_ratio < min_liq_oi_ratio:
+    try:
+        oi = float(getattr(row, 'oi', None))
+        liquidated = float(getattr(row, 'liq_short24' if direction == 'LONG' else 'liq_long24', None))
+    except (TypeError, ValueError, OverflowError):
+        return []
+    if not math.isfinite(oi) or oi <= 0 or not math.isfinite(liquidated) or liquidated < 0:
+        return []
+    liq_ratio = liquidated / oi
+    if not math.isfinite(liq_ratio) or liq_ratio < min_liq_oi_ratio:
         return []
     fvgs = _latest_fvg(d, max(2, len(d)-8), len(d)-1)
     if not fvgs:
@@ -1565,7 +1575,11 @@ def diagnose_15m_retest_trigger(df15: pd.DataFrame, direction: str, reference_le
             out["reason"] = "data_gap"
             out["data_pass"] = False
             return out
-        if i >= 20 and not _has_contiguous_close_times(d, 900_000, i - 20, i):
+        if i < 20:
+            if out["reason"] == "no_retest_window":
+                out.update(reason="insufficient_data", data_pass=False)
+            break
+        if not _has_contiguous_close_times(d, 900_000, i - 20, i):
             out["reason"] = "data_gap"
             out["data_pass"] = False
             return out
@@ -1760,7 +1774,8 @@ def detect_divergences(
                 return
             span = work.iloc[p1i:detected + 1]
             valid = span["taker_flow_valid"].astype(bool) & span["bar_delta_usdt"].notna()
-            if valid.mean() < 0.80:
+            # Carry over internal holes only. Both pivot observations must be real.
+            if not valid.iloc[0] or not valid.iloc[p2i-p1i] or valid.mean() < 0.80:
                 return
 
             vwap_value = work["vwap"].iloc[detected] if "vwap" in work.columns else float("nan")
@@ -2363,7 +2378,7 @@ def detect_liquidation_squeeze(
         oi = float(oi)
     except (TypeError, ValueError):
         return []
-    if oi <= 0 or liq_short < 0 or liq_long < 0:
+    if not all(map(math.isfinite, (oi, liq_short, liq_long))) or oi <= 0 or liq_short < 0 or liq_long < 0:
         return []
 
     th = _liq_squeeze_thresholds()

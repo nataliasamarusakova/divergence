@@ -14,6 +14,7 @@ from typing import Any
 
 from event_engine.version import APP_VERSION
 from event_engine.bingx import (
+    is_settlement_asset,
     get_position_directional,
     get_order,
     get_order_by_client_order_id,
@@ -1039,7 +1040,7 @@ def _rebuild_data_error_close(record: dict, opened_record: dict | None, fills: l
 
     all_fee_fills = entry_fills + close_fills
     if all(
-        fill.get("fee") is not None and str(fill.get("fee_asset") or "").upper() == "USDT"
+        fill.get("fee") is not None and is_settlement_asset(fill.get("fee_asset"))
         for fill in all_fee_fills
     ):
         fees_usdt = sum(float(fill.get("fee")) for fill in all_fee_fills)
@@ -2045,7 +2046,7 @@ def _move_sl_to_break_even(
 
     try:
         precision = int(contract.get("quantityPrecision") or 0)
-        price_precision = int(contract.get("pricePrecision") or 4)
+        price_precision = int(contract["pricePrecision"] if contract.get("pricePrecision") not in (None, "") else 4)
     except (TypeError, ValueError) as exc:
         return {"status": "error", "error": str(exc), "order_id": "", "stop_price": entry_price}
 
@@ -3083,7 +3084,7 @@ def _load_exchange_fill_evidence(
                     return None, f"fill_history_missing_identity_or_time_for_order:{order_id}"
                 if qty <= 0 or price <= 0 or not math.isfinite(qty * price):
                     return None, f"fill_history_missing_actual_qty_price_for_order:{order_id}"
-                if not math.isfinite(fee) or fee_asset != "USDT":
+                if not math.isfinite(fee) or not is_settlement_asset(fee_asset):
                     return None, f"fill_history_fee_unknown_or_non_usdt_for_order:{order_id}"
                 pos_side = str(fill.get("position_side") or "").upper()
                 if pos_side and pos_side not in {str(direction).upper(), "BOTH"}:
@@ -3217,7 +3218,7 @@ def _recover_order_commissions(symbol: str, order_ids: set[str]) -> tuple[float 
             return None, details, f"raw_order_commission_non_finite:{order_id}"
         explicit_asset = str(raw.get("commissionAsset") or raw.get("feeAsset") or "").strip().upper()
         fee_asset = explicit_asset or contract_currency
-        if fee_asset != "USDT":
+        if not is_settlement_asset(fee_asset):
             return None, details, f"raw_order_commission_asset_unverified_or_non_usdt:{order_id}:{fee_asset or 'UNKNOWN'}"
         total += commission
         details.append({"order_id": order_id, "status": status, "executed_qty": executed_qty,
@@ -3496,7 +3497,7 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
                 if not row_symbol:
                     error = "income_history_missing_symbol_for_relevant_cashflow"
                     break
-                if str(item.get("asset") or "").upper() != "USDT":
+                if not is_settlement_asset(item.get("asset")):
                     error = "income_history_non_usdt_asset"
                     break
                 amount = _safe_float(item.get("amount"), float("nan"))

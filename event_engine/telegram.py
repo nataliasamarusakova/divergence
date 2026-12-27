@@ -271,6 +271,19 @@ def format_signal(
         trigger = setup.get("trigger") if isinstance(setup.get("trigger"), dict) else {}
         entry_reference = setup.get("entry_reference")
         invalidation_price = setup.get("invalidation_price")
+        protection = execution.get("protection")
+        protection = protection if isinstance(protection, dict) else {}
+        def submitted(row):
+            if not isinstance(row, dict) or row.get("status") != "created":
+                return None
+            try:
+                price = float(row.get("submitted_trigger"))
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return price if math.isfinite(price) and price > 0 else None
+        invalidation_price = submitted(protection.get("sl_result")) or invalidation_price
+        orders = protection.get("tp_orders")
+        triggers = {o.get("leg"): submitted(o) for o in orders if isinstance(o, dict)} if isinstance(orders, list) else {}
         risk_pct = setup.get("risk_pct")
 
         tp_levels = setup.get("effective_tp_levels")
@@ -288,7 +301,7 @@ def format_signal(
             if not isinstance(level, dict):
                 continue
             pnl_pct = level.get("pnl_pct")
-            tp_price = tp_price_from_pnl(entry_reference, direction, pnl_pct)
+            tp_price = triggers.get(level.get("leg") or f"tp{index}") or tp_price_from_pnl(entry_reference, direction, pnl_pct)
             fraction = level.get("close_fraction")
             fraction_text = ""
             try:

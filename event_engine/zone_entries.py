@@ -96,3 +96,19 @@ def validate(typ, side, origin, price, snapshot, expected):
                 return None
             return "ZONE_PRICE_OUTSIDE_ENTRY_RANGE"
     return "ZONE_NO_LONGER_ACTIVE"
+
+
+def recheck(event, rows, expected, snapshot_loader):
+    """The short and full kline requests may disagree even at identical close."""
+    try:
+        fresh, reason = detect(event["symbol"], rows, expected, snapshot_loader)
+        if not fresh:
+            return reason
+        if fresh["event_id"] != event["event_id"] or fresh["direction"] != event["direction"]:
+            return "ZONE_SIGNAL_CHANGED"
+        for key in ("zone_origin", "volume_ratio", "bar_delta_usdt", "detection_close_price"):
+            if fresh["event_fact"].get(key) != event["event_fact"].get(key):
+                return "ZONE_CONFIRMATION_CHANGED"
+    except Exception as exc:
+        return "ZONE_RECHECK_FAILED_" + type(exc).__name__
+    return None

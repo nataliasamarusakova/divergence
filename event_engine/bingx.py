@@ -1601,6 +1601,16 @@ def _shape_fingerprint(payload: Any) -> tuple[str, str]:
     return fingerprint, description
 
 
+def is_settlement_asset(value: Any) -> bool:
+    """VST is the virtual USDT unit only on the explicit BingX demo endpoint."""
+    asset = str(value or "").strip().upper()
+    return asset == "USDT" or (
+        asset == "VST" and BASE_URL.rstrip("/").lower() == "https://open-api-vst.bingx.com"
+        and os.getenv("BINGX_ENV", "vst").strip().lower() in {"vst", "demo", "test", "simulated"}
+        and os.getenv("EXECUTION_MODE", "vst").strip().lower() in {"vst", "demo", "test", "simulated"}
+    )
+
+
 def is_income_history_null_data_shape(response: Any) -> bool:
     """True only for a successful HTTP/API envelope with an unexpected null body.
 
@@ -4373,7 +4383,7 @@ def ensure_directional_protection(
 
     try:
         precision = int(contract.get("quantityPrecision") or 0)
-        price_precision = int(contract.get("pricePrecision") or 4)
+        price_precision = int(contract["pricePrecision"] if contract.get("pricePrecision") not in (None, "") else 4)
         min_qty = float(contract.get("tradeMinQuantity") or contract.get("minQty") or 0)
     except (TypeError, ValueError) as exc:
         return {"status": "error", "error": f"invalid contract parameters: {exc}"}
@@ -4484,6 +4494,7 @@ def ensure_directional_protection(
             "order_id": str(order.get("orderId", "")),
             "client_order_id": order.get("clientOrderId") or None,
             "stop_price": sl_price,
+            "submitted_trigger": params["stopPrice"],
             "qty": position_qty,
         }
 
@@ -4801,6 +4812,7 @@ def ensure_directional_protection(
             "order_id": str(order.get("orderId", "")),
             "client_order_id": order.get("clientOrderId") or None,
             "price": tp_price,
+            "submitted_trigger": params["stopPrice"],
             "qty": tp_qty,
             "pnl_pct": pnl_pct,
         })
