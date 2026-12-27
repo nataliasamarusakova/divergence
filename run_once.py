@@ -881,6 +881,14 @@ def _event_trigger_max_delay_min(ev: dict) -> float:
     return MAX_TRIGGER_DELAY
 
 
+def _needs_signal_revision(event_type):
+    kind = str(event_type or "").upper()
+    return (kind.startswith(("MITIGATION_BLOCK_", "ORDER_BLOCK_", "BREAKER_BLOCK_",
+                             "LIQUIDATION_CASCADE_FVG_", "MACD_4H_"))
+            or kind.endswith("_BINGX_CVD")
+            or kind in {"LONG_SQUEEZE", "SHORT_SQUEEZE"})
+
+
 def _event_max_age_min(ev: dict) -> float:
     if ev.get("event_type") in ze.SIDES:
         return min(15, MAX_TRIGGER_TO_ORDER_DELAY_MIN)
@@ -2350,6 +2358,8 @@ def _refresh_timeframe_events(
                 for ev in all_events:
                     ev.setdefault("event_fact", {})["market_data_source"] = MARKET_DATA_SOURCE
                     ev["event_fact"]["execution_exchange"] = "BingX"
+                    if _needs_signal_revision(ev.get("event_type")):
+                        ev["event_fact"]["signal_revision"] = 1459
                     eid = ev.get("event_id")
                     if eid and eid not in seen_ids:
                         if not emit_event(ev):
@@ -7379,6 +7389,11 @@ def main() -> None:
             if age < 0 or age > event_max_age:
                 reject_candidate("EVENT_FRESHNESS", "EVENT_TOO_OLD_OR_FUTURE", age_min=age, max_age_min=event_max_age)
                 continue
+            # Never grant a new entry from a pre-fix cached/journaled setup.
+            if (_needs_signal_revision(event_type_name)
+                    and (ev.get("event_fact") or {}).get("signal_revision") != 1459):
+                reject_candidate("EVENT_FRESHNESS", "LEGACY_SIGNAL_REQUIRES_RESCAN")
+                continue
             # Divergence pivots are inherently confirmed only after `right` bars.
             # Freshness therefore applies to the post-confirmation lifetime, not
             # to pivot_2 itself. A 1H divergence with right=2 is about 120 minutes
@@ -7592,6 +7607,10 @@ def main() -> None:
                         continue
                     if finite_number(d15["close"].iloc[-1]) != signal_price:
                         reject_candidate("ZONE_4H", "ZONE_CONFIRMATION_PRICE_CHANGED")
+                        continue
+                    issue = ze.recheck(ev, d15.tail(21).to_dict("records"), detected_at, get_cached_sr_snapshot)
+                    if issue:
+                        reject_candidate("ZONE_4H", issue)
                         continue
                     trigger_diag = dict(ok=True, reason="ZONE_REACTION_CONFIRMED",
                                         trigger_bar_close_ts=detected_at, trigger_price=signal_price,
