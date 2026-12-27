@@ -1558,3 +1558,55 @@ def test_daily_income_http_error_does_not_trigger_account_wide_null_fallback(tmp
     assert warning["response_diagnostics"]["response_content_type"] == "text/html"
     assert report["checks"]["daily_income_pending_state"]["status"] == "OK"
     assert report["checks"]["daily_income_pending_state"]["pending_symbols"] == []
+
+
+def test_income_rotation_survives_restart_and_reports_unchecked_pending(tmp_path, monkeypatch):
+    now = _now_ms()
+    (tmp_path / "active_trades.json").write_text("{}")
+    syms = ["BTC", "ETH", "FIL", "ENA", "SOL"]
+    (tmp_path / "trades.jsonl").write_text("".join(json.dumps(dict(
+        record_type="TRADE_OPEN", event_id=s, symbol=s, direction="LONG", ts=now
+    )) + "\n" for s in syms))
+    monkeypatch.setattr(recon, "MAX_INCOME_SYMBOLS", 2)
+    monkeypatch.setattr(recon, "INCOME_RETRIES", 0)
+    monkeypatch.setattr(recon.bingx, "get_positions", lambda **kw: [])
+    monkeypatch.setattr(recon.bingx, "get_income_history", lambda *a, **k:
+                        dict(status="ok", complete=True, records=[]))
+    path = tmp_path / "reconciliation_income_pending.json"
+    path.write_text(json.dumps({"version":1,"pending":{"2026-10-27|ENA-USDT":{"since_ts_ms":now-1000}}}))
+    seen = []
+    for i in range(3):
+        report = recon.run_reconciliation(now_ms=now+i*300000, data_dir=tmp_path, notify=False)
+        check = report["checks"]["daily_exchange_income_aggregates"]
+        assert len(check["symbols_checked"]) == 2 and len(check["symbols_deferred"]) == 3
+        seen.extend(check["symbols_checked"])
+        if not i:
+            assert "ENA-USDT" in seen
+            state = json.loads(path.read_text())
+            state["pending"]["2026-10-27|ENA-USDT"] = {"since_ts_ms":now}
+            path.write_text(json.dumps(state))
+        if i == 1:
+            assert check["pending_not_rechecked"] == ["ENA-USDT"]
+            assert check["status"] == "PENDING"
+    assert len(set(seen[:5])) == 5
+
+
+@pytest.mark.parametrize("change", [dict(asset="BTC"), dict(symbol="ETH-USDT"), dict(symbol=""),
+    dict(income_type="NEW_TYPE"), dict(time=500), dict(amount=float("inf")), dict(amount=None)])
+def test_wrong_income_never_turns_into_zero(change):
+    row = dict(asset="USDT", symbol="BTC-USDT", income_type="TRADING_FEE", time=2, amount=-1)
+    reply = dict(status="ok", complete=True, records=[{**row, **change}])
+    assert recon._validate_daily_income(reply,"BTC-USDT",1,3)["complete"] is False
+
+
+def test_null_warning_and_invalid_alert_cache(tmp_path):
+    item = dict(code="DAILY_INCOME_QUERY_INCOMPLETE",symbol="FIL-USDT",
+                detail="api_response="+"x"*500+"; account_wide_fallback=income_history_unexpected_data_shape; null_data_pending_for_sec=1802")
+    msg = recon._discrepancy_message_detail(item)
+    assert len(msg)<350 and "1802" in msg and "UNKNOWN" in msg and "FIL-USDT" in msg
+    path = tmp_path / "state.json"
+    path.write_text("[]")
+    assert not recon._repeat_alert_suppressed([item],path,123)[0]
+    assert not recon.bingx.is_income_history_null_data_shape(dict(status="error",
+        error="income_history_unexpected_data_shape", response_code=0, response_data_type="NoneType",
+        response_keys=["code","msg"], http_status=200))

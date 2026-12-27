@@ -67,6 +67,7 @@ from event_engine.bingx import (
     _first_nonnegative_order_value,
     canonical_contract_symbol,
 )
+from event_engine import zone_entries as ze
 from event_engine.signals import (
     add_cvd,
     detect_divergences,
@@ -376,7 +377,8 @@ SYMBOL_QUARANTINE_MIN = float(os.environ.get("SYMBOL_QUARANTINE_MIN", "360"))
 
 # New normal positions use the configured two-leg TP ladder. Historical
 # persisted TP profiles remain unchanged during reconciliation.
-NORMAL_TP_RR = (2.0 / FIXED_STOP_LOSS_PCT, 6.0 / FIXED_STOP_LOSS_PCT)
+ZONE_ENTRIES_ENABLED = os.getenv("ZONE_ENTRIES_ENABLED", "false").strip().lower() == "true"
+NORMAL_TP_RR = (3.5 / FIXED_STOP_LOSS_PCT, 6.0 / FIXED_STOP_LOSS_PCT)
 NORMAL_TP_FRACTIONS = (0.30, 0.70)
 NORMAL_PLANNED_WEIGHTED_RR = sum(r * f for r, f in zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS))
 # Apply the same execution ladder to squeeze entries; event classification does
@@ -880,6 +882,8 @@ def _event_trigger_max_delay_min(ev: dict) -> float:
 
 
 def _event_max_age_min(ev: dict) -> float:
+    if ev.get("event_type") in ze.SIDES:
+        return min(15, MAX_TRIGGER_TO_ORDER_DELAY_MIN)
     fact = ev.get("event_fact") if isinstance(ev.get("event_fact"), dict) else {}
     if _event_uses_15m_retest(ev):
         # Keep the source event alive through the full retest window AND the
@@ -1741,6 +1745,34 @@ def _fetch_market_klines_scan(symbol: str, timeframe: str, limit: int) -> list[d
     return result
 
 
+def _latest_btc_close():
+    return int(time.time() * 1000) // 3_600_000 * 3_600_000 - 1
+
+
+def _fresh_btc_rows():
+    """Retry a stale BTC snapshot once, bypassing only its own in-cycle cache."""
+    for attempt in range(2):
+        key = _kline_request_cache_key(MARKET_DATA_SOURCE, "BTCUSDT", "1h", 10)
+        rows = _fetch_market_klines_scan("BTCUSDT", "1h", limit=10)
+        expected = _latest_btc_close()
+        last = finite_number(rows[-1].get("close_time")) if rows and isinstance(rows[-1], dict) else None
+        if last == expected:
+            return rows
+        if key is not None:
+            _KLINE_REQUEST_CACHE.pop(key, None)
+        log.warning("[BTC_FRESHNESS] expected=%s received=%s attempt=%s", expected, last, attempt+1)
+        if not attempt:
+            time.sleep(0.35)
+    raise ValueError(f"BTC_1H_CLOSE_MISMATCH expected={expected} actual={last}")
+
+
+def _btc_entry_check(frame, direction):
+    if frame is not None and not frame.empty and "close_time" in frame:
+        if finite_number(frame["close_time"].iloc[-1]) != _latest_btc_close():
+            return False, "BTC_1H_CLOSE_MISMATCH"
+    return check_btc_regime(frame, direction)
+
+
 def _latest_15m_close():
     return int(time.time() * 1000) // 900_000 * 900_000 - 1
 
@@ -2095,6 +2127,15 @@ def _trend_decision_timestamp(trigger_diag: Any, detected_at: Any, now_ms: int) 
     return detected_ts if detected_ts > 0 else int(now_ms)
 
 
+def _trend_tail_current(frame, timeframe, decision_ts):
+    """At least one closed bar in (decision - interval, decision]. Never use future bars."""
+    if not isinstance(frame, pd.DataFrame) or frame.empty or "close_time" not in frame:
+        return False
+    width = {"1h": 3_600_000, "4h": 14_400_000}[timeframe]
+    times = pd.to_numeric(frame["close_time"], errors="coerce")
+    return bool(((times <= decision_ts) & (times > decision_ts - width)).any())
+
+
 def _ensure_trend_history(
     *,
     symbol: str,
@@ -2111,7 +2152,8 @@ def _ensure_trend_history(
     already-cached scan frame cannot supply the required number of bars by the
     trigger timestamp. Detector inputs and their fetch limits remain unchanged.
     """
-    if _trend_history_causal_count(frame, decision_ts) >= int(min_bars):
+    if (_trend_history_causal_count(frame, decision_ts) >= int(min_bars)
+            and _trend_tail_current(frame, timeframe, decision_ts)):
         return frame, False
     base_limit = max(int(min_bars), int(os.environ.get(f"KLINE_LIMIT_{timeframe.upper()}", str(min_bars))))
     expanded_limit = base_limit + TREND_FILTER_HISTORY_BUFFER_BARS
@@ -2120,6 +2162,8 @@ def _ensure_trend_history(
         refreshed_df = refreshed.copy()
     else:
         refreshed_df = pd.DataFrame(refreshed if refreshed is not None else [])
+    if not _trend_tail_current(refreshed_df, timeframe, decision_ts):
+        raise ValueError(f"STALE_TREND_HISTORY symbol={symbol} timeframe={timeframe} decision={decision_ts}")
     return refreshed_df, True
 
 
@@ -3485,7 +3529,7 @@ def calculate_setup_score(
         score += 20.0
     elif event_type.startswith("LIQUIDATION_CASCADE_FVG_"):
         score += 25.0
-    elif event_type.startswith("CRT_"):
+    elif event_type.startswith("CRT_") or event_type in ze.SIDES:
         score += 20.0
     elif event_type.startswith("VOLUME_PROFILE_"):
         score += 20.0
@@ -3642,7 +3686,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
     is_squeeze = _is_squeeze_event(ev_type)
 
     if is_squeeze:
-        # Squeeze entries use the same 2% / 6% execution ladder.
+        # Squeeze entries use the same 3.5% / 6% execution ladder.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(SQUEEZE_TP_RR, SQUEEZE_TP_FRACTIONS), start=1)
@@ -3650,7 +3694,7 @@ def build_tp_levels(setup: dict, direction: str, event_type: str = "") -> Tuple[
         planned_weighted_rr = SQUEEZE_PLANNED_WEIGHTED_RR
         target_rr = SQUEEZE_TP_RR[-1]
     else:
-        # Normal: TP1 at 2%, final TP2 at 6%.
+        # Normal: TP1 at 3.5%, final TP2 at 6%.
         tp_levels = [
             {"leg": f"tp{i}", "pnl_pct": round(sl_pct * rr, 6), "close_fraction": fraction}
             for i, (rr, fraction) in enumerate(zip(NORMAL_TP_RR, NORMAL_TP_FRACTIONS), start=1)
@@ -6112,6 +6156,12 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             "preflight": tp_preflight, "ts": int(time.time() * 1000),
         })
 
+    if event_type_for_risk in ze.SIDES:
+        issue = ze.validate(event_type_for_risk, direction, setup.get("zone_origin"),
+                            live_reference, sr_snapshot, _latest_15m_close()) if _zone_enabled() else "ZONE_DISABLED"
+        if issue:
+            return dict(status="SR_ROOM_REJECTED", mode=EXECUTION_MODE, order_id=None,
+                        position={}, error=issue, sr_room=sr_result)
     log.info("[EXECUTION] Opening market position after all pre-order gates: %s %s at ref price %.8g...", direction, symbol, live_reference)
     token = entry_guard.set(lambda: _trigger_freshness_status(
         trigger_meta, max_delay_min=MAX_TRIGGER_TO_ORDER_DELAY_MIN, required=REQUIRE_TRIGGER,
@@ -6392,6 +6442,11 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
                 risk_pct=float(sl_pct),
                 target_rrs=actual_tp_rrs,
             )
+            if event_type_for_risk in ze.SIDES:
+                issue = ze.validate(event_type_for_risk, direction, setup.get("zone_origin"),
+                                    actual_avg_price, sr_snapshot, _latest_15m_close())
+                if issue:
+                    post_fill_sr.update(reject=True, reject_reason=issue)
             sr_result = post_fill_sr
             setup_for_fill["sr_context"] = post_fill_sr
             if post_fill_sr.get("reject"):
@@ -6711,6 +6766,36 @@ def _reconciliation_blocks_new_entries(reconciliation_result: Any) -> bool:
     )
 
 
+def _zone_enabled():
+    return (ZONE_ENTRIES_ENABLED and EXECUTION_MODE in VST_EXECUTION_MODES
+            and MARKET_DATA_SOURCE == "binance" and REQUIRE_TRIGGER and REQUIRE_MULTI_TP
+            and AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE == "enforce" and AJAY_SR_REQUIRE_DATA)
+
+
+def _scan_zone_event(symbol, now_ms, seen, *, shared_history=True):
+    expected = _latest_15m_close()
+    if not 0 <= now_ms - expected <= MAX_TRIGGER_TO_ORDER_DELAY_MIN * 60000:
+        return None
+    try:
+        limit = int(os.environ.get("KLINE_LIMIT_15M", "250")) if shared_history else 21
+        rows = _fresh_trigger_rows(symbol, limit)
+        event, reason = ze.detect(symbol, rows, expected, get_cached_sr_snapshot)
+        if not event:
+            log.info("[ZONE_4H] %s rejected: %s", symbol, reason)
+            return None
+        event["event_fact"].update(market_data_source=MARKET_DATA_SOURCE, execution_exchange="BingX")
+        eid = event["event_id"]
+        if eid not in seen:
+            if not emit_event(event):
+                return None
+            seen.add(eid)
+        log.info("[ZONE_4H] %s %s event=%s", symbol, event["event_type"], eid)
+        return event
+    except Exception as exc:
+        log.warning("[ZONE_4H] %s rejected: %s: %s", symbol, type(exc).__name__, exc)
+        return None
+
+
 def main() -> None:
     global _KLINE_CACHE_ACTIVE
     _KLINE_REQUEST_CACHE.clear()
@@ -6833,7 +6918,7 @@ def main() -> None:
     try:
         log.info("[ENGINE_STAGE] BTC regime fetch START (1h, limit=10)...")
         stage_started = time.monotonic()
-        btc_klines = _fetch_market_klines_scan("BTCUSDT", "1h", limit=10)
+        btc_klines = _fresh_btc_rows()
         log.info("[ENGINE_STAGE] BTC regime fetch END in %.2fs; rows=%d.", time.monotonic() - stage_started, len(btc_klines or []))
         if btc_klines:
             btc_regime_df = pd.DataFrame(btc_klines)
@@ -7182,7 +7267,14 @@ def main() -> None:
     trend_4h_cache: dict[str, pd.DataFrame] = {}
     for r in candidates:
         symbol = str(r.symbol)
-        all_events = events_by_symbol.get(symbol, [])
+        # Journal rows never authorize a zone entry on their own. Recompute on fresh data.
+        all_events = [e for e in events_by_symbol.get(symbol, []) if e.get("event_type") not in ze.SIDES]
+        if _zone_enabled():
+            zone_event = _scan_zone_event(symbol, int(time.time()*1000), seen_events, shared_history=bool(all_events))
+            if zone_event:
+                all_events.append(zone_event)
+                stats["events_total"] += 1
+                stats["zone_confirmations"] = stats.get("zone_confirmations", 0) + 1
         if not all_events:
             continue
 
@@ -7281,7 +7373,8 @@ def main() -> None:
                 stats["trigger_data_failed"] += 1
                 reject_candidate("EVENT_FRESHNESS", "MISSING_DETECTED_AT_TIMESTAMP")
                 continue
-            age = (now_ms - detected_at) / 60_000.0
+            evaluation_ms = int(time.time()*1000) if event_type_name in ze.SIDES else now_ms
+            age = (evaluation_ms - detected_at) / 60_000.0
             event_max_age = _event_max_age_min(ev)
             if age < 0 or age > event_max_age:
                 reject_candidate("EVENT_FRESHNESS", "EVENT_TOO_OLD_OR_FUTURE", age_min=age, max_age_min=event_max_age)
@@ -7320,7 +7413,7 @@ def main() -> None:
                 # BTC is a mandatory context gate for every new altcoin entry.
                 # Missing/invalid BTC data fails closed; open-position management
                 # has already completed earlier in main() and is unaffected.
-                btc_ok, btc_reason = check_btc_regime(btc_regime_df, direction)
+                btc_ok, btc_reason = _btc_entry_check(btc_regime_df, direction)
                 if not btc_ok:
                     stats["rejected_btc"] += 1
                     tf_stats["rejected_btc"] += 1
@@ -7492,7 +7585,18 @@ def main() -> None:
                         log.warning("[SIGNALS] %s %s 15m refresh failed: %s", direction, symbol, exc)
                         reject_candidate("MARKET_DATA_15M", "REFRESH_FAILED", error=str(exc))
                         continue
-                if use_retest_trigger:
+                if event_type in ze.SIDES:
+                    fact = ev["event_fact"]
+                    if detected_at != _latest_15m_close() or detected_at != int(d15["close_time"].iloc[-1]):
+                        reject_candidate("ZONE_4H", "ZONE_CONFIRMATION_EXPIRED")
+                        continue
+                    if finite_number(d15["close"].iloc[-1]) != signal_price:
+                        reject_candidate("ZONE_4H", "ZONE_CONFIRMATION_PRICE_CHANGED")
+                        continue
+                    trigger_diag = dict(ok=True, reason="ZONE_REACTION_CONFIRMED",
+                                        trigger_bar_close_ts=detected_at, trigger_price=signal_price,
+                                        trigger_delay_min=(detected_at - fact["zone_origin"]["touch_close"])/60000, volume_ratio=fact["volume_ratio"])
+                elif use_retest_trigger:
                     fact = ev.get("event_fact") if isinstance(ev.get("event_fact"), dict) else {}
                     ref_level = _safe_float(fact.get("trigger_level"), 0.0)
                     if ref_level <= 0:
@@ -7956,6 +8060,8 @@ def main() -> None:
                 "short_defensive_mode": direction == "SHORT",
                 "symbol_quarantine_until_ts": symbol_quarantines.get(symbol.upper()),
             }
+            if event_type in ze.SIDES:
+                setup["zone_origin"] = dict(ev["event_fact"]["zone_origin"])
             setup["event_timeframe"] = tf
             setup["event_type"] = event_type
             setup["entry_trigger_policy"] = "RETEST" if use_retest_trigger else "CONTINUATION"

@@ -26,8 +26,8 @@ def test_profile(monkeypatch, direction, sign, event):
     result = bx.preflight_market_entry("TEST", direction, levels, risk, sizing_price=100.)
     assert result["status"] == "ok"
     assert result["tp_quantities"] == pytest.approx([0.3, 0.7])
-    assert result["effective_weighted_rr"] == pytest.approx(4.8/7)
-    assert result["minimum_effective_weighted_rr"] == pytest.approx(.68)
+    assert result["effective_weighted_rr"] == pytest.approx(5.25/7)
+    assert result["minimum_effective_weighted_rr"] == pytest.approx(.74)
     assert bx.preflight_market_entry("TEST", direction, levels, risk, sizing_price=100.,
         min_effective_weighted_rr=.85)["status"] == "rejected"
 
