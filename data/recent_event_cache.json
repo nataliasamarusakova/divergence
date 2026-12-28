@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798488997364,
+  "updated_ts": 1798489292540,
   "events": [
     {
       "event_id": "EVT_3AF740D0C50FF9AD",
@@ -1896,6 +1896,30 @@
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_987319BBB673C37E",
+      "symbol": "DASH",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "CRT_BEARISH",
+      "timestamps": {
+        "pivot_1_ts": 1798459199999,
+        "pivot_2_ts": 1798487999999,
+        "detected_at_ts": 1798487999999
+      },
+      "event_fact": {
+        "detection_close_price": 28.21,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 28.55,
+        "range_high": 28.55,
+        "range_low": 28.14,
+        "manipulation_depth_atr": 0.3221895502349807,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
