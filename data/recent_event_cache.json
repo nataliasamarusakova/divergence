@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798474603113,
+  "updated_ts": 1798474908118,
   "events": [
     {
       "event_id": "EVT_FEB6CE45CCF9F184",
@@ -2492,6 +2492,185 @@
         "manipulation_depth_atr": 0.11410989338789744,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_80485BF8ED305EB8",
+      "symbol": "FRAX",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798469999999,
+        "pivot_2_ts": 1798469999999,
+        "detected_at_ts": 1798469999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.3971,
+        "donchian_high": 0.3849,
+        "donchian_low": 0.3617,
+        "breakout_atr": 1.2303080037500742,
+        "volume_ratio": 4.477917168837054,
+        "adx": 23.244669937969633,
+        "ema200": 0.3450518520133094,
+        "compressed_recent": true,
+        "bb_width": 0.07825505171185126,
+        "trigger_level": 0.3849,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_6D673D306E65BA7A",
+      "symbol": "FRAX",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1798451999999,
+        "pivot_2_ts": 1798469999999,
+        "detected_at_ts": 1798469999999
+      },
+      "event_fact": {
+        "detection_close_price": 0.3971,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.3816,
+        "zone_high": 0.3816,
+        "zone_low": 0.3726,
+        "bos_level": 0.3837,
+        "ob_ts": 1798462799999,
+        "displacement_atr": 2.1681657443136593,
+        "volume_ratio": 4.477917168837054,
+        "body_fraction": 0.8301158301158316,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
+      }
+    },
+    {
+      "event_id": "EVT_6C50806EF101D63F",
+      "squeeze_family_id": "EVT_6C50806EF101D63F",
+      "symbol": "FRAX",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "SHORT_SQUEEZE",
+      "timestamps": {
+        "pivot_1_ts": 1798473599999,
+        "pivot_2_ts": 1798473599999,
+        "detected_at_ts": 1798473599999,
+        "squeeze_family_start_ts": 1798469999999,
+        "squeeze_family_end_ts": 1798473599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.4629,
+        "spike_move": 0.06579999999999997,
+        "spike_atr_mult": 4.500006642551589,
+        "liq_ratio_24h": 0.02927,
+        "liq_short24": 292700.0,
+        "liq_long24": 32200.000000000004,
+        "open_interest": 10000000.0,
+        "oi_chg4h_pct": 44.71,
+        "fr_oiw": 0.01,
+        "ls_accounts": 0.59,
+        "oi_surge": true,
+        "funding_extreme": false,
+        "ls_crowded": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
+      }
+    },
+    {
+      "event_id": "EVT_EF9144AF959F5329",
+      "symbol": "FRAX",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "LIQUIDATION_CASCADE_FVG_LONG",
+      "timestamps": {
+        "pivot_1_ts": 1798473599999,
+        "pivot_2_ts": 1798473599999,
+        "detected_at_ts": 1798473599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.4629,
+        "engine": "LIQUIDATION_CASCADE_FVG",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.38945,
+        "fvg_top": 0.394,
+        "fvg_bottom": 0.3849,
+        "fvg_mid": 0.38945,
+        "fvg_index": 399,
+        "impulse_atr": 4.500006642551589,
+        "impulse_pct": 16.570133467640385,
+        "volume_ratio": 17.825006632089355,
+        "liq_ratio_24h": 0.02927,
+        "research_only_24h_liquidation_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
+      }
+    },
+    {
+      "event_id": "EVT_F89C10ABD93BEED9",
+      "symbol": "FRAX",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "VOLATILITY_SQUEEZE_RELEASE",
+      "timestamps": {
+        "pivot_1_ts": 1798473599999,
+        "pivot_2_ts": 1798473599999,
+        "detected_at_ts": 1798473599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.4629,
+        "bb_width": 0.08764187127168332,
+        "kc_width": 0.07096092868599624,
+        "squeeze_duration_bars": 7,
+        "compression_ratio": 1.235072213605048,
+        "engine": "VOLATILITY_SQUEEZE",
+        "requires_retest": true,
+        "trigger_level": 0.40556046434299814,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_9A83FB87A1ED4EC1",
+      "squeeze_family_id": "EVT_9A83FB87A1ED4EC1",
+      "symbol": "FRAX",
+      "timeframe": "4h",
+      "direction": "LONG",
+      "event_type": "SHORT_SQUEEZE",
+      "timestamps": {
+        "pivot_1_ts": 1798473599999,
+        "pivot_2_ts": 1798473599999,
+        "detected_at_ts": 1798473599999,
+        "squeeze_family_start_ts": 1798473599999,
+        "squeeze_family_end_ts": 1798473599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.4629,
+        "spike_move": 0.08439999999999998,
+        "spike_atr_mult": 3.6460508618947305,
+        "liq_ratio_24h": 0.02927,
+        "liq_short24": 292700.0,
+        "liq_long24": 32200.000000000004,
+        "open_interest": 10000000.0,
+        "oi_chg4h_pct": 44.71,
+        "fr_oiw": 0.01,
+        "ls_accounts": 0.59,
+        "oi_surge": true,
+        "funding_extreme": false,
+        "ls_crowded": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
       }
     }
   ]
