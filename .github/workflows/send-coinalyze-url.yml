@@ -13,7 +13,7 @@ jobs:
         env:
           COINALYZE_URL: ${{ secrets.COINALYZE_URL }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TG_CHAT_IDS: ${{ secrets.TG_CHAT_IDS }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -26,10 +26,13 @@ jobs:
 
           url = get("COINALYZE_URL")
           token = get("TG_BOT_TOKEN")
-          chat_id = get("TG_CHAT_ID")
+          chats = [s.strip() for s in get("TG_CHAT_IDS").replace(";", ",").split(",") if s.strip()]
+          if not chats:
+              raise SystemExit("TG_CHAT_IDS не содержит ни одного chat_id")
 
+          chat_id = chats[0]
           if not re.fullmatch(r"-?[0-9]{1,20}", chat_id):
-              raise SystemExit("TG_CHAT_ID должен быть числовым идентификатором чата")
+              raise SystemExit("Первый элемент TG_CHAT_IDS не является числовым chat_id")
           if not re.fullmatch(r"https://(?:www\.)?coinalyze\.net(?:[/?#][^\s\\]*)?", url, re.I):
               raise SystemExit("Ожидалась HTTPS-ссылка coinalyze.net")
 
@@ -54,5 +57,5 @@ jobs:
           except Exception:
               raise SystemExit("Не удалось подтвердить отправку. Проверьте чат перед повтором.") from None
 
-          print("Telegram подтвердил отправку ссылки.")
+          print(f"Telegram подтвердил отправку ссылки в chat_id={chat_id}.")
           PY
