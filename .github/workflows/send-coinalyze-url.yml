@@ -1,12 +1,6 @@
 name: Send Coinalyze URL to Telegram
 "on":
   workflow_dispatch:
-    inputs:
-      chat_number:
-        description: "Номер чата в TG_CHAT_IDS, начиная с 1"
-        required: true
-        default: "1"
-        type: string
 
 permissions: {}
 
@@ -19,8 +13,7 @@ jobs:
         env:
           COINALYZE_URL: ${{ secrets.COINALYZE_URL }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_IDS: ${{ secrets.TG_CHAT_IDS }}
-          CHAT_NUMBER: ${{ inputs.chat_number }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -33,20 +26,26 @@ jobs:
 
           url = get("COINALYZE_URL")
           token = get("TG_BOT_TOKEN")
-          chats = [s.strip() for s in get("TG_CHAT_IDS").replace(";", ",").split(",") if s.strip()]
-          number = get("CHAT_NUMBER")
-          if not re.fullmatch(r"[1-9][0-9]{0,5}", number) or int(number) > len(chats):
-              raise SystemExit("Указанный номер чата отсутствует в TG_CHAT_IDS")
+          chat_id = get("TG_CHAT_ID")
+
+          if not re.fullmatch(r"-?[0-9]{1,20}", chat_id):
+              raise SystemExit("TG_CHAT_ID должен быть числовым идентификатором чата")
           if not re.fullmatch(r"https://(?:www\.)?coinalyze\.net(?:[/?#][^\s\\]*)?", url, re.I):
               raise SystemExit("Ожидалась HTTPS-ссылка coinalyze.net")
+
           text = "Divergence · Coinalyze\n" + url
           if len(text.encode("utf-16-le")) > 8192:
               raise SystemExit("Ссылка слишком длинная для одного сообщения Telegram")
-          payload = {"chat_id": chats[int(number)-1], "text": text,
-                     "link_preview_options": {"is_disabled": True}}
+
+          payload = {
+              "chat_id": chat_id,
+              "text": text,
+              "link_preview_options": {"is_disabled": True},
+          }
           try:
               conn = http.client.HTTPSConnection("api.telegram.org", timeout=20)
-              conn.request("POST", "/bot"+token+"/sendMessage", json.dumps(payload),
+              conn.request("POST", "/bot" + token + "/sendMessage",
+                           json.dumps(payload),
                            {"Content-Type": "application/json"})
               response = conn.getresponse()
               result = json.loads(response.read())
@@ -54,5 +53,6 @@ jobs:
                   raise SystemExit(f"Telegram отклонил сообщение (HTTP {response.status})")
           except Exception:
               raise SystemExit("Не удалось подтвердить отправку. Проверьте чат перед повтором.") from None
+
           print("Telegram подтвердил отправку ссылки.")
           PY
