@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798440405697,
+  "updated_ts": 1798440690400,
   "events": [
     {
       "event_id": "EVT_7DDD0BA469810157",
@@ -719,6 +719,61 @@
         "manipulation_depth_atr": 0.12018851958709273,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_24A3C0B105160326",
+      "symbol": "TRUST",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "EMA_PULLBACK_CONTINUATION",
+      "timestamps": {
+        "pivot_1_ts": 1798437599999,
+        "pivot_2_ts": 1798437599999,
+        "detected_at_ts": 1798437599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.09178,
+        "ema_fast": 0.0833130133013067,
+        "ema_slow": 0.082744703607891,
+        "ema200": 0.08144040595059736,
+        "body_atr": 5.9191814927135225,
+        "volume_ratio": 39.02565668599419,
+        "trigger_level": 0.0833130133013067,
+        "requires_retest": true,
+        "engine": "EMA_PULLBACK",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_C04A54542A2E739E",
+      "symbol": "TRUST",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "ORDER_BLOCK_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1798405199999,
+        "pivot_2_ts": 1798437599999,
+        "detected_at_ts": 1798437599999
+      },
+      "event_fact": {
+        "detection_close_price": 0.09178,
+        "engine": "ORDER_BLOCK",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.08166,
+        "zone_high": 0.08166,
+        "zone_low": 0.08083,
+        "bos_level": 0.08446,
+        "ob_ts": 1798433999999,
+        "displacement_atr": 5.9191814927135225,
+        "volume_ratio": 39.02565668599419,
+        "body_fraction": 0.8414826498422705,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
       }
     }
   ]
