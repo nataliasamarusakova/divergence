@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798555604036,
+  "updated_ts": 1798555898422,
   "events": [
     {
       "event_id": "EVT_0CC18F4D4C39FB71",
@@ -1252,6 +1252,30 @@
         "requires_retest": true,
         "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_D45D177880A3D2B4",
+      "symbol": "BANK",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "CRT_BULLISH",
+      "timestamps": {
+        "pivot_1_ts": 1798545599999,
+        "pivot_2_ts": 1798552799999,
+        "detected_at_ts": 1798552799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.01856,
+        "engine": "CRT",
+        "requires_retest": true,
+        "requires_htf_context": true,
+        "trigger_level": 0.01817,
+        "range_high": 0.02123,
+        "range_low": 0.01817,
+        "manipulation_depth_atr": 0.26018136862593966,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
