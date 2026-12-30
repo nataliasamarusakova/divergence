@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798663003954,
+  "updated_ts": 1798663318113,
   "events": [
     {
       "event_id": "EVT_08BD5EDD0209C219",
@@ -3096,6 +3096,56 @@
         "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_A9316A3B5F0B5579",
+      "symbol": "1000SHIB",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "MA_COMPRESSION_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798657199999,
+        "pivot_2_ts": 1798657199999,
+        "detected_at_ts": 1798657199999
+      },
+      "event_fact": {
+        "detection_close_price": 0.00301,
+        "compression_ratio": 1.627095640765259,
+        "ma_spread_atr": 0.6109177140580165,
+        "compression_threshold": 0.37546515321661633,
+        "breakout_atr": 0.4115171768449926,
+        "volume_ratio": 2.021770437445823,
+        "requires_retest": true,
+        "trigger_level": 0.003021,
+        "engine": "MA_COMPRESSION",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_6321F4C5BDA6F7DE",
+      "symbol": "1000SHIB",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "MACD_4H_BEARISH_CROSS",
+      "timestamps": {
+        "pivot_1_ts": 1798660799999,
+        "pivot_2_ts": 1798660799999,
+        "detected_at_ts": 1798660799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.003009,
+        "macd": -3.017328568454122e-05,
+        "macd_signal": -2.9856266327601242e-05,
+        "macd_hist": -3.170193569399779e-07,
+        "ema200": 0.00333008399337156,
+        "distance_ema200_atr": null,
+        "engine": "MACD_4H",
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
       }
     }
   ]
