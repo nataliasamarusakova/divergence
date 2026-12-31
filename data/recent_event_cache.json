@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798732932944,
+  "updated_ts": 1798733205407,
   "events": [
     {
       "event_id": "EVT_EA01703DD86C065D",
@@ -6165,6 +6165,35 @@
         "requires_retest": true,
         "engine": "EMA_PULLBACK",
         "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_A87047B259367D1D",
+      "symbol": "ENJ",
+      "timeframe": "4h",
+      "direction": "SHORT",
+      "event_type": "REGULAR_BEARISH_CMF",
+      "timestamps": {
+        "pivot_1_ts": 1798603199999,
+        "pivot_2_ts": 1798703999999,
+        "detected_at_ts": 1798732799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.02072,
+        "p1_price": 0.01584,
+        "p2_price": 0.02737,
+        "p1_indicator": -0.051360871602947535,
+        "p2_indicator": -0.10661512272382988,
+        "bars_between": 7,
+        "price_delta_atr": 6.660355464427649,
+        "price_delta_pct": 72.79040404040403,
+        "volume_ratio_20": 3.2547774902084496,
+        "volume_confirmation_enabled": true,
+        "vwap": 0.022356459621237192,
+        "vwap_distance_pct": null,
+        "engine": "DIVERGENCE",
         "market_data_source": "binance",
         "execution_exchange": "BingX"
       }
