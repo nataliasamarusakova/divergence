@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798702312948,
+  "updated_ts": 1798702586792,
   "events": [
     {
       "event_id": "EVT_4A437D42C0E44DB0",
@@ -824,6 +824,99 @@
         "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_8A974EFF5F75CC25",
+      "symbol": "MINA",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798696799999,
+        "pivot_2_ts": 1798696799999,
+        "detected_at_ts": 1798696799999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03785,
+        "donchian_high": 0.03741,
+        "donchian_low": 0.03451,
+        "breakout_atr": 0.8209290171502561,
+        "volume_ratio": 3.0754254061077697,
+        "adx": 29.061282901929182,
+        "ema200": 0.035823586349183444,
+        "compressed_recent": false,
+        "bb_width": 0.09148282656176225,
+        "trigger_level": 0.03741,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_CA37F21EADBB59A0",
+      "squeeze_family_id": "EVT_CA37F21EADBB59A0",
+      "symbol": "MINA",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "SHORT_SQUEEZE",
+      "timestamps": {
+        "pivot_1_ts": 1798700399999,
+        "pivot_2_ts": 1798700399999,
+        "detected_at_ts": 1798700399999,
+        "squeeze_family_start_ts": 1798700399999,
+        "squeeze_family_end_ts": 1798700399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.04485,
+        "spike_move": 0.006999999999999999,
+        "spike_atr_mult": 6.595899530579585,
+        "liq_ratio_24h": 0.01001980198019802,
+        "liq_short24": 101200.0,
+        "liq_long24": 37400.0,
+        "open_interest": 10100000.0,
+        "oi_chg4h_pct": 166.48,
+        "fr_oiw": -0.1127,
+        "ls_accounts": 1.82,
+        "oi_surge": true,
+        "funding_extreme": true,
+        "ls_crowded": false,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
+      }
+    },
+    {
+      "event_id": "EVT_27C2C27C3F5C34A2",
+      "symbol": "MINA",
+      "timeframe": "1h",
+      "direction": "LONG",
+      "event_type": "LIQUIDATION_CASCADE_FVG_LONG",
+      "timestamps": {
+        "pivot_1_ts": 1798700399999,
+        "pivot_2_ts": 1798700399999,
+        "detected_at_ts": 1798700399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.04485,
+        "engine": "LIQUIDATION_CASCADE_FVG",
+        "requires_htf_context": true,
+        "requires_retest": true,
+        "trigger_level": 0.037540000000000004,
+        "fvg_top": 0.03767,
+        "fvg_bottom": 0.03741,
+        "fvg_mid": 0.037540000000000004,
+        "fvg_index": 399,
+        "impulse_atr": 6.605322244194701,
+        "impulse_pct": 18.525369978858357,
+        "volume_ratio": 125.37644586220428,
+        "liq_ratio_24h": 0.01001980198019802,
+        "research_only_24h_liquidation_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX",
+        "signal_revision": 1459
       }
     }
   ]
