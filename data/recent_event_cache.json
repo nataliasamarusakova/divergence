@@ -1,5 +1,5 @@
 {
-  "updated_ts": 1798741605093,
+  "updated_ts": 1798741934921,
   "events": [
     {
       "event_id": "EVT_F10B74DD7E778773",
@@ -1473,6 +1473,61 @@
         "trigger_level": 0.282,
         "requires_retest": true,
         "engine": "LIQUIDITY_SWEEP",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_8D29D7695BCEA4FF",
+      "symbol": "NIGHT",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "MA_COMPRESSION_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798736399999,
+        "pivot_2_ts": 1798736399999,
+        "detected_at_ts": 1798736399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03959,
+        "compression_ratio": 1.1335004609884314,
+        "ma_spread_atr": 0.6552511016711824,
+        "compression_threshold": 0.5780774902374477,
+        "breakout_atr": 1.3460398016116826,
+        "volume_ratio": 1.6302517262120308,
+        "requires_retest": true,
+        "trigger_level": 0.04073,
+        "engine": "MA_COMPRESSION",
+        "requires_htf_context": true,
+        "market_data_source": "binance",
+        "execution_exchange": "BingX"
+      }
+    },
+    {
+      "event_id": "EVT_8D307FB72DE9D6B1",
+      "symbol": "NIGHT",
+      "timeframe": "1h",
+      "direction": "SHORT",
+      "event_type": "DONCHIAN_RETEST_BREAKOUT",
+      "timestamps": {
+        "pivot_1_ts": 1798736399999,
+        "pivot_2_ts": 1798736399999,
+        "detected_at_ts": 1798736399999
+      },
+      "event_fact": {
+        "detection_close_price": 0.03959,
+        "donchian_high": 0.04519,
+        "donchian_low": 0.04073,
+        "breakout_atr": 1.3460398016116826,
+        "volume_ratio": 1.6302517262120308,
+        "adx": 25.85123968304386,
+        "ema200": 0.039965019594842714,
+        "compressed_recent": true,
+        "bb_width": 0.10264294017161035,
+        "trigger_level": 0.04073,
+        "requires_retest": true,
+        "engine": "DONCHIAN_RETEST",
         "requires_htf_context": true,
         "market_data_source": "binance",
         "execution_exchange": "BingX"
