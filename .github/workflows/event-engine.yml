@@ -71,6 +71,8 @@ jobs:
       AJAY_SR_TARGET_BUFFER_PCT: "0.05"
       AJAY_SR_TARGET_BUFFER_R: "0.10"
       AJAY_SR_SUPPORT_CONTEXT_MAX_R: "3.0"
+      # Frozen retrospective hypothesis only; separate explicit VST experiment.
+      VST_SHORT_1H_SUPPLY_GUARD: ${{ vars.VST_SHORT_1H_SUPPLY_GUARD || 'false' }}
       AJAY_SR_MAX_DATA_AGE_MIN: "250"
       MAX_SR_DATA_REJECTIONS: "3"
       ENTRY_WEAK_ENGINE_BLOCK_ENABLED: "false"
