@@ -438,7 +438,39 @@ def _load_active_trades() -> dict[str, dict]:
     here would convert an unknown state into permission to open another trade.
     Legacy ``tp_orders: null`` remains normalized for backward compatibility.
     """
-    if not ACTIVE_TRADES_PATH.exists():
+    try:
+        active_path_exists = ACTIVE_TRADES_PATH.exists()
+    except OSError as exc:
+        raise ActiveTradeStateError(f"active trade state availability is unknown: {exc}") from exc
+    if not active_path_exists:
+        # An absent state file is a clean first start only when no durable
+        # evidence of an earlier runtime exists. Never silently recreate the
+        # ownership ledger after an initialized account lost its active file.
+        marker_path = ACTIVE_TRADES_PATH.with_name("runtime_state_initialized.json")
+        history_path = ACTIVE_TRADES_PATH.with_name("trades.jsonl")
+        try:
+            if ACTIVE_TRADES_PATH.is_symlink():
+                raise ActiveTradeStateError("active trade state is a broken symlink; ownership unknown")
+            try:
+                marker_path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ActiveTradeStateError(
+                    "active trade state missing after runtime initialization; ownership unknown"
+                )
+            try:
+                history_stat = history_path.stat()
+            except FileNotFoundError:
+                if history_path.is_symlink():
+                    raise ActiveTradeStateError("trade history is a broken symlink; ownership unknown")
+            else:
+                if not history_path.is_file() or history_stat.st_size > 0:
+                    raise ActiveTradeStateError(
+                        "active trade state missing while durable trade history exists; ownership unknown"
+                    )
+        except OSError as exc:
+            raise ActiveTradeStateError(f"cannot verify absence of prior runtime state: {exc}") from exc
         return {}
     try:
         data = json.loads(ACTIVE_TRADES_PATH.read_text(encoding="utf-8"))
@@ -791,6 +823,11 @@ def _fetch_trade_fill_history(
         if value:
             order_ids.add(value)
 
+    # Persisted raw child identities supersede the corresponding parent for
+    # the same exact execution, also in DATA_ERROR history recovery.
+    mapped_entry, mapped_ids = _cashflow_order_ids(opened, record)
+    if mapped_entry == entry_order_id:
+        order_ids = mapped_ids
     # The close reconstruction itself requires at least one known exit order ID.
     exit_ids = order_ids - {entry_order_id}
     if not exit_ids:
@@ -880,7 +917,7 @@ def _rebuild_data_error_close(record: dict, opened_record: dict | None, fills: l
     execution = opened.get("execution") if isinstance(opened.get("execution"), dict) else {}
     open_result = opened.get("result") if isinstance(opened.get("result"), dict) else {}
     protection = open_result.get("protection") if isinstance(open_result.get("protection"), dict) else {}
-    symbol = str(record.get("symbol") or opened.get("symbol") or "").upper().replace("-USDT", "")
+    symbol = _cashflow_execution_symbol(opened, record)
     direction = str(record.get("direction") or opened.get("direction") or "").upper()
     entry_price = _safe_float(record.get("entry_price"), 0.0) or _safe_float(execution.get("actual_entry_price"), 0.0)
     target_qty = abs(_safe_float(record.get("total_closed_qty") or record.get("initial_qty"), 0.0))
@@ -920,11 +957,21 @@ def _rebuild_data_error_close(record: dict, opened_record: dict | None, fills: l
     close_fills: list[dict] = []
     open_ts = int(_safe_float((open_result or {}).get("fill_ts_ms") or opened.get("ts"), 0.0))
     close_ts = int(_safe_float(record.get("closed_ts") or record.get("ts"), 0.0))
+    seen_fill_ids: set[str] = set()
+    _, mapped_ids = _cashflow_order_ids(opened, record)
+    for raw in [record.get("sl_order_raw")] + [
+            item.get("raw_order") for item in (record.get("sl_order_history") or []) if isinstance(item, dict)]:
+        if isinstance(raw, dict):
+            parent = _fill_id(raw.get("triggerOrderId"))
+            child = _verified_exit_child(raw, parent, symbol, direction)
+            if parent in sl_ids and child in mapped_ids:
+                sl_ids.discard(parent)
+                sl_ids.add(child)
     for fill in fills:
         if not isinstance(fill, dict):
             continue
-        fill_symbol = str(fill.get("symbol") or "").upper().replace("-USDT", "")
-        if fill_symbol and fill_symbol != symbol:
+        fill_symbol = _cashflow_symbol(fill.get("symbol"))
+        if not fill_symbol or fill_symbol != _cashflow_symbol(symbol):
             continue
         fill_ts = int(_safe_float(fill.get("time"), 0.0))
         # Missing time is not accepted for historical reconstruction: without it
@@ -936,15 +983,21 @@ def _rebuild_data_error_close(record: dict, opened_record: dict | None, fills: l
         if close_ts > 0 and fill_ts > close_ts + 120_000:
             continue
         pos_side = str(fill.get("position_side") or "").upper()
-        if pos_side and pos_side not in {direction, "BOTH"}:
+        if pos_side not in {direction, "BOTH"} or fill.get("evidence_valid") is False:
             continue
         order_id = _fill_id(fill.get("order_id"))
         side = str(fill.get("side") or "").upper()
         price = _safe_float(fill.get("price"), 0.0)
-        qty = abs(_safe_float(fill.get("qty"), 0.0))
+        qty = _safe_float(fill.get("qty"), 0.0)
         if side not in {"BUY", "SELL"} or price <= 0 or qty <= 0:
             continue
+        identity = _fill_id(fill.get("trade_id"))
+        if not identity or identity in seen_fill_ids:
+            return None, "missing_or_duplicate_actual_fill_identity"
+        seen_fill_ids.add(identity)
         if entry_order_id and order_id == entry_order_id:
+            if side != ("BUY" if direction == "LONG" else "SELL"):
+                return None, "entry_fill_side_mismatch"
             entry_fills.append(fill)
         elif side == close_side:
             close_fills.append(fill)
@@ -961,6 +1014,7 @@ def _rebuild_data_error_close(record: dict, opened_record: dict | None, fills: l
         value = record.get(key)
         if isinstance(value, list):
             direct_exit_ids.update(_fill_id(item) for item in value if _fill_id(item))
+    direct_exit_ids.update(mapped_ids)
     direct_exit_ids.discard(entry_order_id)
     if not direct_exit_ids:
         return None, "missing_direct_exit_order_ids_for_reconstruction"
@@ -969,7 +1023,7 @@ def _rebuild_data_error_close(record: dict, opened_record: dict | None, fills: l
         return None, "no_fills_for_journaled_exit_order_ids"
 
     filled_qty = sum(abs(_safe_float(fill.get("qty"), 0.0)) for fill in close_fills)
-    tolerance = max(target_qty * 0.002, 1e-10)
+    tolerance = _quantity_epsilon(target_qty)
     entry_qty = sum(abs(_safe_float(fill.get("qty"), 0.0)) for fill in entry_fills)
     if not entry_fills:
         return None, "entry_order_has_no_confirmed_fills"
@@ -1187,6 +1241,7 @@ def _rebuild_data_error_close_from_order_details(
     time.sleep(0.22)
 
     order_rows: list[dict] = []
+    actual_exit_ids: dict[str, dict] = {}
     for order_id in sorted(exit_ids):
         try:
             info = get_order(symbol, order_id)
@@ -1217,7 +1272,12 @@ def _rebuild_data_error_close_from_order_details(
         raw_order = info.get("raw_order") if isinstance(info.get("raw_order"), dict) else {}
         returned_order_id = _fill_id(info.get("order_id") or raw_order.get("orderId") or raw_order.get("orderID"))
         if returned_order_id and returned_order_id != order_id:
-            return None, f"exit_order_identity_mismatch:{order_id}:{returned_order_id}"
+            if _verified_exit_child(raw_order, order_id, symbol, direction) != returned_order_id:
+                return None, f"exit_order_identity_mismatch:{order_id}:{returned_order_id}"
+            if order_id in sl_ids:
+                sl_ids.add(returned_order_id)
+            if order_id in tp_ids:
+                tp_ids.add(returned_order_id)
         raw_symbol = str(raw_order.get("symbol") or "").upper().replace("_", "-").replace("/", "-")
         if not raw_symbol:
             return None, f"exit_order_symbol_unknown:{order_id}"
@@ -1235,13 +1295,19 @@ def _rebuild_data_error_close_from_order_details(
         original_qty = _safe_float(info.get("orig_qty"), 0.0)
         if original_qty > 0 and executed_qty > original_qty + max(1e-10, original_qty * 1e-8):
             return None, f"exit_order_executed_qty_exceeds_original:{order_id}"
-        order_rows.append({
-            "order_id": order_id,
+        evidence = {
+            "order_id": returned_order_id,
             "status": order_status,
             "executed_qty": executed_qty,
             "avg_price": avg_price,
             "time": int(_safe_float(raw_order.get("updateTime") or raw_order.get("time"), 0.0)),
-        })
+        }
+        prior = actual_exit_ids.get(returned_order_id)
+        if prior is not None and prior != evidence:
+            return None, f"exit_order_duplicate_conflicting_snapshot:{returned_order_id}"
+        if prior is None:
+            order_rows.append(evidence)
+            actual_exit_ids[returned_order_id] = evidence
         # Keep recovery bounded under BingX's per-UID history/order query limits.
         time.sleep(0.22)
 
@@ -2164,9 +2230,28 @@ def _move_sl_to_break_even(
                     "old_sl_id": oid,
                 }
 
+    def _refresh_be_quantity() -> tuple[str, float]:
+        # TP may execute while the prior stop cancellation is in flight.
+        # An unknown position must never be treated as flat or as stale qty.
+        try:
+            snapshot = get_position_directional(symbol, direction)
+            status = str(snapshot.get("status", "")).lower()
+            if status == "not_found":
+                return "position_gone", 0.0
+            if status == "found":
+                value = abs(_safe_float(snapshot.get("positionAmt"), 0.0))
+                if math.isfinite(value) and value > 0:
+                    return "found", value
+        except Exception:
+            pass
+        return "error", 0.0
+
     def _restore_old_sl() -> dict | None:
         """Best-effort restore of protection, retaining the verified new order ID."""
         if not old_sl_price or old_sl_price <= 0 or abs(old_sl_price - entry_price) / max(entry_price, 1e-12) < 1e-9:
+            return None
+        status, restore_qty = _refresh_be_quantity()
+        if status != "found":
             return None
         restore_side = "SELL" if direction == "LONG" else "BUY"
         restore_client_id = "EVTBERST" + hashlib.sha256(str(trade_token).upper().encode()).hexdigest().upper()[:16]
@@ -2177,7 +2262,7 @@ def _move_sl_to_break_even(
             "type": "STOP_MARKET",
             "workingType": "MARK_PRICE",
             "stopPrice": _format_price(old_sl_price, price_precision),
-            "quantity": _format_qty(qty, precision),
+            "quantity": _format_qty(restore_qty, precision),
         }
         try:
             restore_resp = _post_protection_order_verified(
@@ -2200,13 +2285,13 @@ def _move_sl_to_break_even(
                 o for o in latest.get("sl_orders", [])
                 if str(o.get("orderId", "")) == restored_id
                 and abs(_safe_float(o.get("stopPrice") or o.get("price"), 0.0) - old_sl_price) / max(old_sl_price, 1e-12) < 0.002
-                and _safe_float(o.get("origQty") or o.get("quantity"), 0.0) > 0
+                and abs(_safe_float(o.get("origQty") or o.get("quantity"), 0.0) - restore_qty) <= max(restore_qty * 1e-6, 1e-12)
             ), None)
             if not isinstance(verified_order, dict):
                 return None
             return {
                 "status": "created", "order_id": restored_id,
-                "stop_price": old_sl_price, "qty": qty,
+                "stop_price": old_sl_price, "qty": restore_qty,
                 "client_order_id": str(verified_order.get("clientOrderId") or restore_client_id),
                 "source": "RESTORED_OLD_SL",
             }
@@ -2236,6 +2321,16 @@ def _move_sl_to_break_even(
             "protection_state_unknown": bool(new_order_may_exist or not restore_old),
         }
 
+    refresh_status, refreshed_qty = _refresh_be_quantity()
+    if refresh_status != "found":
+        if refresh_status == "position_gone":
+            return {"status": "position_gone", "error": "position absent after old SL cancellation",
+                    "order_id": "", "stop_price": entry_price}
+        detail = "position state unknown after old SL cancellation; refusing stale-quantity BE order"
+        _notify_be_failure(symbol, direction, detail, event_id=trade_id)
+        return {"status": "error", "error": detail, "order_id": "", "stop_price": entry_price,
+                "protection_state_unknown": True}
+    qty = refreshed_qty
     sl_side = "SELL" if direction == "LONG" else "BUY"
     params = {
         "symbol": bx,
@@ -2464,6 +2559,15 @@ def _get_exit_from_sl(symbol: str, sl_order_id: str | None) -> tuple[float | Non
 
 
 
+def _execution_order_id(parent, raw):
+    """Use a child for execution lookup only when explicitly linked to this trigger."""
+    if isinstance(raw, dict) and str(raw.get("triggerOrderId") or "").strip() == str(parent):
+        child = str(raw.get("orderId") or raw.get("orderID") or "").strip()
+        if child and child != "0":
+            return child
+    return str(parent)
+
+
 def _vwap_actual_fill_rows(
     rows: Any,
     order_id: str,
@@ -2471,6 +2575,7 @@ def _vwap_actual_fill_rows(
     start_ts: int | None = None,
     end_ts: int | None = None,
     expected_qty: float | None = None,
+    symbol: str | None = None,
 ) -> float | None:
     """Calculate VWAP only from uniquely identifiable, actual fills for one order.
 
@@ -2484,6 +2589,7 @@ def _vwap_actual_fill_rows(
     total_qty = 0.0
     wanted_id = str(order_id)
     wanted_side = str(direction or "").upper()
+    seen_ids = set()
     for fill in rows:
         if not isinstance(fill, dict):
             return None
@@ -2494,13 +2600,19 @@ def _vwap_actual_fill_rows(
             fill.get("trade_id") or fill.get("tradeId") or fill.get("tradeID")
             or fill.get("fill_id") or fill.get("fillId") or fill.get("id") or ""
         ).strip()
-        if not fill_id:
+        if not fill_id or fill_id in seen_ids:
+            return None
+        seen_ids.add(fill_id)
+        side = str(fill.get("side") or fill.get("tradeSide") or "").upper()
+        if wanted_side not in {"LONG", "SHORT"} or side != ("SELL" if wanted_side == "LONG" else "BUY"):
             return None
         pos_side = str(fill.get("position_side") or fill.get("positionSide") or "").upper()
-        if wanted_side and pos_side and pos_side not in {wanted_side, "BOTH"}:
+        if pos_side not in {wanted_side, "BOTH"} or fill.get("evidence_valid") is False:
+            return None
+        if symbol is not None and (not fill.get("symbol") or _cashflow_symbol(fill["symbol"]) != _cashflow_symbol(symbol)):
             return None
         price = _safe_float(fill.get("price"), 0.0)
-        qty = abs(_safe_float(fill.get("qty", fill.get("executedQty", fill.get("vol"))), 0.0))
+        qty = _safe_float(fill.get("qty", fill.get("executedQty", fill.get("vol"))), 0.0)
         timestamp = int(_safe_float(fill.get("time", fill.get("timestamp")), 0.0))
         if 0 < timestamp < 100_000_000_000:
             timestamp *= 1000
@@ -2515,7 +2627,7 @@ def _vwap_actual_fill_rows(
     if total_qty <= 0:
         return None
     if expected_qty is not None and expected_qty > 0:
-        if abs(total_qty - expected_qty) > max(1e-8, expected_qty * 0.01):
+        if abs(total_qty - expected_qty) > _quantity_epsilon(expected_qty):
             return None
     vwap = weighted / total_qty
     return vwap if math.isfinite(vwap) and vwap > 0 else None
@@ -2548,6 +2660,7 @@ def _get_order_vwap_from_actual_fills(
     )
     end_ts = now_ms + 60_000
 
+    order_id = _execution_order_id(order_id, raw_order)
     if isinstance(raw_order, dict):
         embedded = next((
             raw_order.get(key)
@@ -2556,7 +2669,7 @@ def _get_order_vwap_from_actual_fills(
         ), None)
         if embedded is not None:
             price = _vwap_actual_fill_rows(
-                embedded, str(order_id), direction, start_ts, end_ts, executed_qty,
+                embedded, str(order_id), direction, start_ts, end_ts, executed_qty, symbol=symbol,
             )
             if price is not None:
                 return price, "ORDER_EMBEDDED_FILLS"
@@ -2574,7 +2687,7 @@ def _get_order_vwap_from_actual_fills(
     if response.get("has_more") is True:
         return None, "fill_history_truncated"
     price = _vwap_actual_fill_rows(
-        response.get("fills"), str(order_id), direction, start_ts, end_ts, executed_qty,
+        response.get("fills"), str(order_id), direction, start_ts, end_ts, executed_qty, symbol=symbol,
     )
     if price is None:
         return None, "fill_history_rows_not_exact_complete_match"
@@ -2590,6 +2703,7 @@ def _incremental_vwap_from_actual_fill_rows(
     end_ts: int,
     previous_qty: float,
     executed_qty: float,
+    symbol: str | None = None,
 ) -> tuple[float | None, float | None]:
     """Return exact VWAP for the newly observed quantity and cumulative notional.
 
@@ -2615,14 +2729,16 @@ def _incremental_vwap_from_actual_fill_rows(
             return None, None
         seen_ids.add(fill_id)
         pos_side = str(fill.get("position_side") or fill.get("positionSide") or "").upper()
-        if pos_side and pos_side not in {wanted_side, "BOTH"}:
+        if pos_side not in {wanted_side, "BOTH"} or fill.get("evidence_valid") is False:
             return None, None
         expected_fill_side = "SELL" if wanted_side == "LONG" else "BUY" if wanted_side == "SHORT" else None
         actual_fill_side = str(fill.get("side") or fill.get("tradeSide") or "").upper()
         if expected_fill_side is None or actual_fill_side != expected_fill_side:
             return None, None
+        if symbol is not None and (not fill.get("symbol") or _cashflow_symbol(fill["symbol"]) != _cashflow_symbol(symbol)):
+            return None, None
         price = _safe_float(fill.get("price"), 0.0)
-        qty = abs(_safe_float(fill.get("qty", fill.get("executedQty", fill.get("vol"))), 0.0))
+        qty = _safe_float(fill.get("qty", fill.get("executedQty", fill.get("vol"))), 0.0)
         timestamp = int(_safe_float(fill.get("time", fill.get("timestamp")), 0.0))
         if 0 < timestamp < 100_000_000_000:
             timestamp *= 1000
@@ -2669,11 +2785,12 @@ def _get_order_incremental_vwap_from_actual_fills(
         normalized_entry_ts *= 1000
     start_ts = max(now_ms - 6 * 24 * 60 * 60 * 1000, normalized_entry_ts - 60_000 if normalized_entry_ts > 0 else 1)
     end_ts = now_ms + 60_000
+    order_id = _execution_order_id(order_id, raw_order)
     if isinstance(raw_order, dict):
         embedded = next((raw_order.get(key) for key in ("fills", "fill_orders", "fillOrders", "trade_list", "tradeList") if isinstance(raw_order.get(key), list)), None)
         if embedded is not None:
             price, notional = _incremental_vwap_from_actual_fill_rows(
-                embedded, str(order_id), direction, start_ts, end_ts, previous_qty, executed_qty,
+                embedded, str(order_id), direction, start_ts, end_ts, previous_qty, executed_qty, symbol=symbol,
             )
             if price is not None:
                 return price, notional, "ORDER_EMBEDDED_INCREMENTAL_FILLS"
@@ -2690,7 +2807,7 @@ def _get_order_incremental_vwap_from_actual_fills(
     if response.get("has_more") is True:
         return None, None, "fill_history_truncated"
     price, notional = _incremental_vwap_from_actual_fill_rows(
-        response.get("fills"), str(order_id), direction, start_ts, end_ts, previous_qty, executed_qty,
+        response.get("fills"), str(order_id), direction, start_ts, end_ts, previous_qty, executed_qty, symbol=symbol,
     )
     if price is None:
         return None, None, "fill_history_rows_not_exact_complete_match"
@@ -2743,19 +2860,24 @@ def _get_filled_sl_from_trade(symbol: str, trade: dict) -> tuple[float | None, s
             continue
         px = _safe_float(info.get("avg_price"), 0.0)
         executed_qty = _safe_float(info.get("executed_qty"), 0.0)
+        expected = _safe_float(trade.get("remaining_qty"), 0.0)
+        if expected > 0 and executed_qty > 0 and abs(executed_qty - expected) > _quantity_epsilon(expected):
+            log.warning("[TRACKER_SL] %s order=%s executed=%s remaining=%s", symbol, order_id, executed_qty, expected)
+            continue
         if px > 0 and executed_qty > 0 and math.isfinite(px * executed_qty):
             return px, order_id
 
         raw_order = info.get("raw_order") if isinstance(info.get("raw_order"), dict) else {}
+        execution_id = _execution_order_id(order_id, raw_order)
         embedded = next((raw_order.get(k) for k in ("fills", "fill_orders", "fillOrders", "trade_list", "tradeList") if isinstance(raw_order.get(k), list)), None)
         if embedded is not None:
-            px = _vwap_actual_fill_rows(embedded, order_id, direction, start_ts, end_ts, executed_qty or None)
+            px = _vwap_actual_fill_rows(embedded, execution_id, direction, start_ts, end_ts, expected or executed_qty or None, symbol=symbol)
             if px is not None:
                 return px, order_id
 
         try:
             response = get_fill_history(
-                symbol, start_ts, end_ts, order_id=order_id,
+                symbol, start_ts, end_ts, order_id=execution_id,
                 page_index=1, page_size=1000, timeout_sec=5.0,
             )
         except Exception:
@@ -2771,7 +2893,7 @@ def _get_filled_sl_from_trade(symbol: str, trade: dict) -> tuple[float | None, s
             log.warning("[TRACKER_SL] fill history is truncated for %s order=%s", symbol, order_id)
             continue
         fills = response.get("fills")
-        px = _vwap_actual_fill_rows(fills, order_id, direction, start_ts, end_ts, executed_qty or None)
+        px = _vwap_actual_fill_rows(fills, execution_id, direction, start_ts, end_ts, expected or executed_qty or None, symbol=symbol)
         if px is not None:
             return px, order_id
         log.warning(
@@ -2961,7 +3083,7 @@ def _overlapping_same_symbol_trade(
 ) -> str | None:
     wanted_symbol = _cashflow_symbol(symbol)
     for other_event, other_open in opened_by_event.items():
-        if other_event == event_id or _cashflow_symbol(other_open.get("symbol")) != wanted_symbol:
+        if other_event == event_id or _cashflow_symbol(_cashflow_execution_symbol(other_open, {})) != wanted_symbol:
             continue
         other_start = _event_timestamp_ms(other_open)
         if other_start <= 0:
@@ -2976,6 +3098,32 @@ def _overlapping_same_symbol_trade(
     return None
 
 
+def _cashflow_execution_symbol(opened: dict, closed: dict) -> str:
+    """Prefer the symbol persisted in the exact opening execution, not a mutable alias."""
+    result = opened.get("result") if isinstance(opened.get("result"), dict) else {}
+    pos = result.get("position") if isinstance(result.get("position"), dict) else {}
+    execution = opened.get("execution") if isinstance(opened.get("execution"), dict) else {}
+    preflight = execution.get("tp_preflight") if isinstance(execution.get("tp_preflight"), dict) else {}
+    return str(pos.get("symbol") or preflight.get("symbol") or closed.get("symbol") or opened.get("symbol") or "")
+
+
+def _verified_exit_child(raw: Any, parent: str, symbol: str, direction: str) -> str | None:
+    """A parent-to-child mapping must be present in the exchange's raw order."""
+    if not isinstance(raw, dict):
+        return None
+    child = _fill_id(raw.get("orderId") or raw.get("orderID"))
+    if (_fill_id(raw.get("triggerOrderId")) == parent
+            and child not in {"", "0", parent}
+            and raw.get("symbol") and _cashflow_symbol(raw["symbol"]) == _cashflow_symbol(symbol)
+            and direction in {"LONG", "SHORT"}
+            and str(raw.get("side") or "").upper() == ("SELL" if direction == "LONG" else "BUY")
+            and str(raw.get("positionSide") or "").upper() in {direction, "BOTH"}
+            and str(raw.get("status") or "").upper() in {"FILLED", "PARTIALLY_FILLED", "CANCELED", "CANCELLED"}
+            and _safe_float(raw.get("executedQty"), 0.0) > 0):
+        return child
+    return None
+
+
 def _cashflow_order_ids(opened: dict, close_record: dict) -> tuple[str | None, set[str]]:
     """Extract exchange order IDs recorded for one local position lifecycle."""
     execution = opened.get("execution") if isinstance(opened.get("execution"), dict) else {}
@@ -2984,6 +3132,7 @@ def _cashflow_order_ids(opened: dict, close_record: dict) -> tuple[str | None, s
     entry_id = str(
         execution.get("order_id") or execution.get("orderId")
         or open_result.get("order_id") or open_result.get("orderId")
+        or close_record.get("entry_order_id")
         or prior_recovery.get("resolved_entry_order_id") or ""
     ).strip() or None
     order_ids: set[str] = set()
@@ -2996,8 +3145,10 @@ def _cashflow_order_ids(opened: dict, close_record: dict) -> tuple[str | None, s
                 value = obj.get(key)
                 if value not in (None, ""):
                     order_ids.add(str(value).strip())
-            for value in obj.values():
-                if isinstance(value, (dict, list)):
+            for key, value in obj.items():
+                # Raw exchange payloads are not journal IDs by themselves;
+                # conditional execution children need explicit linkage.
+                if key not in {"raw_order", "raw", "sl_order_raw", "response", "data"} and isinstance(value, (dict, list)):
                     add_order(value)
         elif isinstance(obj, list):
             for value in obj:
@@ -3016,7 +3167,34 @@ def _cashflow_order_ids(opened: dict, close_record: dict) -> tuple[str | None, s
         value = close_record.get(key)
         if isinstance(value, list):
             order_ids.update(str(item).strip() for item in value if item not in (None, ""))
+    for source in (opened, close_record):
+        for item in source.get("sl_order_history") or []:
+            if isinstance(item, dict):
+                add_order({k: item.get(k) for k in ("order_id", "orderId")})
+        if source.get("sl_order_id"):
+            order_ids.add(str(source["sl_order_id"]).strip())
     order_ids.discard("")
+    # A conditional parent ID is not an execution order ID. Only raw exchange
+    # snapshots carrying an explicit triggerOrderId prove a child association.
+    # Replace the parent instead of querying/counting the same execution twice.
+    raw_candidates = [close_record.get("sl_order_raw")]
+    for item in close_record.get("sl_order_history") or []:
+        if isinstance(item, dict):
+            raw_candidates.append(item.get("raw_order"))
+    symbol = _cashflow_execution_symbol(opened, close_record)
+    direction = str(close_record.get("direction") or opened.get("direction") or "").upper()
+    children: dict[str, set[str]] = {}
+    for raw in raw_candidates:
+        if not isinstance(raw, dict):
+            continue
+        parent = _fill_id(raw.get("triggerOrderId"))
+        child = _verified_exit_child(raw, parent, symbol, direction)
+        if parent in order_ids and parent != entry_id and child and child != entry_id:
+            children.setdefault(parent, set()).add(child)
+    for parent, linked in children.items():
+        # Multiple observed child IDs remain separate executions (partial fills).
+        order_ids.discard(parent)
+        order_ids.update(linked)
     return entry_id, order_ids
 
 
@@ -3026,6 +3204,23 @@ def _cashflow_entry_client_order_id(opened: dict) -> str | None:
     ack = result.get("open_result") if isinstance(result.get("open_result"), dict) else {}
     value = ack.get("client_order_id") or ack.get("clientOrderId") or ack.get("clientOrderID")
     return str(value).strip() if value not in (None, "") else None
+
+
+def _resolve_cashflow_children(symbol: str, direction: str, entry_id: str | None,
+                               order_ids: set[str]) -> dict[str, str]:
+    """Bounded read-only lookup of conditional parents when fill history is incomplete."""
+    linked: dict[str, str] = {}
+    for parent in sorted(order_ids - {entry_id})[:8]:
+        try:
+            response = get_order(symbol, parent, timeout_sec=5.0)
+        except Exception:
+            continue
+        if not isinstance(response, dict) or response.get("status") != "ok":
+            continue
+        child = _verified_exit_child(response.get("raw_order"), parent, symbol, direction)
+        if child and child != entry_id and _fill_id(response.get("order_id")) == child:
+            linked[parent] = child
+    return linked
 
 
 def _load_exchange_fill_evidence(
@@ -3075,7 +3270,7 @@ def _load_exchange_fill_evidence(
                 if _cashflow_symbol(fill.get("symbol")) != _cashflow_symbol(symbol):
                     return None, f"fill_history_symbol_mismatch_for_order:{order_id}"
                 fill_ts = int(_safe_float(fill.get("time"), 0.0))
-                qty = abs(_safe_float(fill.get("qty"), 0.0))
+                qty = _safe_float(fill.get("qty"), 0.0)
                 price = _safe_float(fill.get("price"), 0.0)
                 fee = _safe_float(fill.get("fee"), float("nan"))
                 fee_asset = str(fill.get("fee_asset") or "").upper()
@@ -3086,8 +3281,11 @@ def _load_exchange_fill_evidence(
                     return None, f"fill_history_missing_actual_qty_price_for_order:{order_id}"
                 if not math.isfinite(fee) or not is_settlement_asset(fee_asset):
                     return None, f"fill_history_fee_unknown_or_non_usdt_for_order:{order_id}"
+                expected_side = ("BUY" if direction == "LONG" else "SELL") if order_id == entry_order_id else ("SELL" if direction == "LONG" else "BUY")
+                if direction not in {"LONG", "SHORT"} or str(fill.get("side") or "").upper() != expected_side:
+                    return None, f"fill_history_direction_mismatch_for_order:{order_id}"
                 pos_side = str(fill.get("position_side") or "").upper()
-                if pos_side and pos_side not in {str(direction).upper(), "BOTH"}:
+                if pos_side not in {str(direction).upper(), "BOTH"} or fill.get("evidence_valid") is False:
                     return None, f"fill_history_position_side_mismatch_for_order:{order_id}"
                 realized_raw = fill.get("realized_pnl")
                 if realized_raw in (None, ""):
@@ -3101,7 +3299,7 @@ def _load_exchange_fill_evidence(
                 normalized = dict(fill)
                 normalized.update(order_id=order_id, trade_id=trade_id, time=fill_ts, qty=qty, price=price, fee=fee, fee_asset=fee_asset, realized_pnl=realized)
                 previous = fills_by_id.get(trade_id)
-                if previous is not None and any(previous.get(k) != normalized.get(k) for k in ("order_id", "qty", "price", "fee", "realized_pnl")):
+                if previous is not None and any(previous.get(k) != normalized.get(k) for k in ("order_id", "symbol", "side", "position_side", "time", "qty", "price", "fee", "fee_asset", "realized_pnl")):
                     return None, f"duplicate_fill_id_conflict:{trade_id}"
                 fills_by_id[trade_id] = normalized
                 order_fill_counts[order_id] = order_fill_counts.get(order_id, 0) + 1
@@ -3115,6 +3313,14 @@ def _load_exchange_fill_evidence(
         return None, "entry_order_has_no_confirmed_fills"
     if not any(order_fill_counts.get(order_id, 0) > 0 for order_id in exit_order_ids):
         return None, "no_confirmed_exit_fills_for_known_exit_orders"
+    entry_rows = [f for f in fills_by_id.values() if f["order_id"] == entry_order_id]
+    exit_rows = [f for f in fills_by_id.values() if f["order_id"] != entry_order_id]
+    entry_qty = sum(f["qty"] for f in entry_rows)
+    exit_qty = sum(f["qty"] for f in exit_rows)
+    if abs(entry_qty - exit_qty) > _quantity_epsilon(entry_qty):
+        return None, f"fill_history_position_quantity_not_balanced:{entry_qty:.12g}/{exit_qty:.12g}"
+    if min(f["time"] for f in exit_rows) < max(f["time"] for f in entry_rows):
+        return None, "fill_history_exit_precedes_completed_entry"
     return list(fills_by_id.values()), None
 
 
@@ -3182,7 +3388,9 @@ def _get_income_history_for_symbol(
     return result
 
 
-def _recover_order_commissions(symbol: str, order_ids: set[str]) -> tuple[float | None, list[dict], str | None]:
+def _recover_order_commissions(symbol: str, order_ids: set[str], *,
+                               entry_order_id: str | None = None, direction: str | None = None,
+                               expected_qty: float | None = None) -> tuple[float | None, list[dict], str | None]:
     """Recover signed USDT fees from complete terminal order snapshots only."""
     if not order_ids:
         return None, [], "abandon:journal_missing_order_ids_for_commission_fallback"
@@ -3202,8 +3410,15 @@ def _recover_order_commissions(symbol: str, order_ids: set[str]) -> tuple[float 
         status = str(info.get("order_status") or "").upper()
         executed_qty = _safe_float(info.get("executed_qty"), float("nan"))
         raw = info.get("raw_order") if isinstance(info.get("raw_order"), dict) else {}
+        if entry_order_id is not None:
+            expected_side = ("BUY" if direction == "LONG" else "SELL") if order_id == entry_order_id else ("SELL" if direction == "LONG" else "BUY")
+            if (_fill_id(raw.get("orderId") or raw.get("orderID")) != order_id
+                    or not raw.get("symbol") or _cashflow_symbol(raw["symbol"]) != _cashflow_symbol(symbol)
+                    or str(raw.get("side") or "").upper() != expected_side
+                    or str(raw.get("positionSide") or "").upper() not in {direction, "BOTH"}):
+                return None, details, f"raw_order_commission_execution_identity_mismatch:{order_id}"
         if status in {"CANCELED", "EXPIRED", "REJECTED"} and math.isfinite(executed_qty) and executed_qty == 0:
-            details.append({"order_id": order_id, "status": status, "commission": 0.0, "fee_asset": None})
+            details.append({"order_id": order_id, "status": status, "executed_qty": 0.0, "commission": 0.0, "fee_asset": None})
             continue
         if status != "FILLED" or not math.isfinite(executed_qty) or executed_qty <= 0:
             return None, details, f"order_commission_order_not_terminal_filled:{order_id}:{status}"
@@ -3224,6 +3439,13 @@ def _recover_order_commissions(symbol: str, order_ids: set[str]) -> tuple[float 
         details.append({"order_id": order_id, "status": status, "executed_qty": executed_qty,
                         "commission": commission, "fee_asset": fee_asset,
                         "asset_source": "ORDER_FIELD" if explicit_asset else "CONTRACT_CURRENCY"})
+    if entry_order_id is not None:
+        entry_qty = sum(row["executed_qty"] for row in details if row["order_id"] == entry_order_id)
+        exit_qty = sum(row["executed_qty"] for row in details if row["order_id"] != entry_order_id)
+        if entry_qty <= 0 or abs(entry_qty - exit_qty) > _quantity_epsilon(entry_qty):
+            return None, details, "raw_order_commission_position_quantity_not_balanced"
+        if expected_qty and abs(entry_qty - expected_qty) > _quantity_epsilon(expected_qty):
+            return None, details, "raw_order_commission_journal_quantity_mismatch"
     return total, details, None
 
 
@@ -3232,7 +3454,7 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
 
     Symbol/time-window totals alone are not position attribution. The recovery
     path requires known entry/exit order IDs, complete actual fill history, direct
-    income.tradeId ↔ fill.trade_id links, and PnL/fee checks within $0.02. If any
+    income.tradeId ↔ fill.trade_id links, and PnL/fee checks within 1e-6. If any
     identity or coverage is missing, net PnL remains unknown.
     """
     if not TRADES_PATH.exists():
@@ -3336,7 +3558,7 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
         close_ts = int(_safe_float(record.get("closed_ts") or record.get("ts"), 0.0))
         if close_ts and close_ts < 100_000_000_000:
             close_ts *= 1000
-        symbol = str(record.get("symbol") or (opened or {}).get("symbol") or "")
+        symbol = _cashflow_execution_symbol(opened or {}, record)
         direction = str(record.get("direction") or (opened or {}).get("direction") or "").upper()
         if open_ts <= 0 or close_ts <= open_ts or not symbol or direction not in {"LONG", "SHORT"}:
             continue
@@ -3405,11 +3627,30 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
         fills, fill_error = _load_exchange_fill_evidence(
             symbol, direction, query_start, query_end, entry_order_id, order_ids,
         )
+        # A parent query can legitimately return no execution rows, or return
+        # a separately identified child. Never treat a differing ID as a fill
+        # until an exact raw exchange order maps it to that parent.
+        if fill_error and any(key in fill_error for key in (
+                "fill_history_order_id_mismatch", "fill_history_failed_for_order",
+                "no_confirmed_exit_fills", "fill_history_position_quantity_not_balanced")):
+            links = _resolve_cashflow_children(symbol, direction, entry_order_id, order_ids)
+            if links:
+                order_ids = (order_ids - set(links)) | set(links.values())
+                fills, fill_error = _load_exchange_fill_evidence(
+                    symbol, direction, query_start, query_end, entry_order_id, order_ids,
+                )
+        execution = (opened or {}).get("execution") or {}
+        expected_qty = _safe_float(execution.get("actual_qty") or record.get("total_closed_qty") or record.get("initial_qty"), 0.0)
+        if not fill_error and fills:
+            actual_qty = sum(f["qty"] for f in fills if f["order_id"] == entry_order_id)
+            if expected_qty > 0 and abs(actual_qty - expected_qty) > _quantity_epsilon(expected_qty):
+                fill_error = f"fill_history_journal_quantity_mismatch:{actual_qty:.12g}/{expected_qty:.12g}"
         if fill_error:
-            if fill_error.startswith("abandon:"):
+            if fill_error.startswith("abandon:") or "mismatch" in fill_error or "not_balanced" in fill_error or "duplicate" in fill_error or "precedes" in fill_error:
                 fee_total, fee_details, fee_error = None, [], fill_error
             else:
-                fee_total, fee_details, fee_error = _recover_order_commissions(symbol, order_ids)
+                fee_total, fee_details, fee_error = _recover_order_commissions(
+                    symbol, order_ids, entry_order_id=entry_order_id, direction=direction, expected_qty=expected_qty)
             updated = dict(record)
             attempts = int(_safe_float(recovery.get("attempts"), 0.0)) + 1
             if fee_total is not None and fee_error is None:
@@ -3479,6 +3720,7 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
             "REALIZED_PNL", "TRADING_FEE", "FUNDING_FEE",
             "INSURANCE_CLEAR", "ADL", "SYSTEM_DEDUCTION", "GTD_PRICE",
         }
+        seen_income: dict[str, dict] = {}
         if error is None:
             for item in records:
                 income_type = str(item.get("income_type") or "").upper()
@@ -3509,6 +3751,25 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
                 if trade_ref not in fill_ids and order_ref not in order_ids:
                     error = f"income_history_cashflow_not_linked_to_position_fills:{item.get('record_id') or 'NO_ID'}"
                     break
+                if trade_ref and trade_ref not in fill_ids:
+                    error = "income_history_conflicting_trade_ref"
+                    break
+                if order_ref and order_ref not in order_ids:
+                    error = "income_history_conflicting_order_ref"
+                    break
+                if trade_ref and order_ref and not any(str(f["trade_id"]) == trade_ref and str(f["order_id"]) == order_ref for f in fills):
+                    error = "income_history_trade_order_ref_mismatch"
+                    break
+                record_id = _fill_id(item.get("record_id"))
+                if not record_id:
+                    error = "income_history_missing_transaction_id"
+                    break
+                if record_id in seen_income:
+                    if seen_income[record_id] != item:
+                        error = "income_history_duplicate_transaction_conflict"
+                        break
+                    continue
+                seen_income[record_id] = item
                 relevant.append(item)
 
         exit_order_ids = order_ids - ({entry_order_id} if entry_order_id else set())
@@ -3533,10 +3794,19 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
             fill_fees = sum(_safe_float(fill.get("fee"), 0.0) for fill in fills)
             income_gross = sum(_safe_float(item.get("amount"), 0.0) for item in realized_rows)
             income_fees = sum(_safe_float(item.get("amount"), 0.0) for item in fee_rows)
-            if abs(income_gross - fill_gross) > 0.02:
+            if abs(income_gross - fill_gross) > 1e-6:
                 error = f"income_vs_fill_realized_pnl_mismatch:{income_gross:.8g}!={fill_gross:.8g}"
-            elif abs(income_fees - fill_fees) > 0.02:
+            elif abs(income_fees - fill_fees) > 1e-6:
                 error = f"income_vs_fill_fees_mismatch:{income_fees:.8g}!={fill_fees:.8g}"
+            else:
+                # Opposite mistakes must not cancel in the account total.
+                for fill in fills:
+                    ref = str(fill["trade_id"])
+                    fee_for_fill = sum(_safe_float(item["amount"], 0.0) for item in fee_rows if str(item.get("trade_id")) == ref)
+                    gross_for_fill = sum(_safe_float(item["amount"], 0.0) for item in realized_rows if str(item.get("trade_id")) == ref)
+                    if abs(fee_for_fill - fill["fee"]) > 1e-6 or abs(gross_for_fill - fill["realized_pnl"]) > 1e-6:
+                        error = f"income_vs_individual_fill_cashflow_mismatch:{ref}"
+                        break
 
         if error is None:
             funding_rows = [item for item in relevant if str(item.get("income_type") or "").upper() == "FUNDING_FEE"]
@@ -3557,6 +3827,7 @@ def _recover_trade_cashflows(*, now_ms: int | None = None, max_records: int = 6)
                 "net_pnl_usdt_source": "BINGX_ORDER_LINKED_FILLS_PLUS_TRADE_ID_LINKED_INCOME",
                 "net_pnl_attribution_status": "EXACT_EXCHANGE_ORDER_FILL_IDS_MATCHED_TO_ACCOUNT_INCOME_TRADE_IDS",
                 "cashflow_attribution_scope": "DIRECT_ORDER_FILL_ID_AND_INCOME_TRADE_ID_LINK",
+                "cashflow_settlement_as_of_ms": now_ms,
                 "pnl_costs_status": "BINGX_ORDER_LINKED_FILLS_AND_INCOME_CONFIRMED",
                 "cashflow_recovery": {
                     "status": "RECOVERED", "attempts": attempts, "recovered_ts": now_ms,
@@ -3839,6 +4110,9 @@ def resolve_entry_order_pending() -> dict[str, int]:
 
 
 def update_active_trades() -> None:
+    # Validate durable ownership before any recovery/notification or exchange read.
+    # Pending entry resolution below may change state; reload after it.
+    _load_active_trades()
     # Reconcile historical DATA_ERROR closes even when no positions remain open.
     # Prefer exact fill history; use exact terminal order snapshots only when all
     # journaled closing orders prove the complete quantity and identity. Fees and
@@ -4224,6 +4498,7 @@ def update_active_trades() -> None:
                         trade["be_possible_stop_price"] = entry_price
 
             # Проверка исполнения Тейк-Профитов
+            tp_quantity_conflict = False
             for tp in trade.get("tp_orders", []):
                 leg = str(tp.get("leg", ""))
                 order_id = tp.get("order_id")
@@ -4343,7 +4618,7 @@ def update_active_trades() -> None:
                     _safe_float(order_info.get("orig_qty"), 0.0)
                     or _safe_float(tp.get("qty"), 0.0),
                 )
-                qty_tolerance = max(1e-10, original_qty * 1e-8)
+                qty_tolerance = _quantity_epsilon(original_qty)
                 terminal_status = order_status in {"CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}
                 if order_status == "FILLED" and executed_qty <= 1e-12:
                     log.warning(
@@ -4351,16 +4626,36 @@ def update_active_trades() -> None:
                         symbol, direction, leg,
                     )
                     continue
-                if original_qty > 0 and executed_qty > original_qty + max(1e-10, original_qty * 1e-8):
+                if original_qty > 0 and executed_qty > original_qty + qty_tolerance:
                     log.error(
                         "[TRACKER_TP] %s %s %s executedQty %.12g exceeds original TP quantity %.12g; deferring inconsistent exchange state",
                         symbol, direction, leg, executed_qty, original_qty,
                     )
                     continue
+                # Status alone cannot prove a full leg. A contradictory FILLED
+                # snapshot can still establish a positive partial execution;
+                # book that amount without announcing TP completion or BE.
                 leg_fully_executed = (
-                    order_status == "FILLED"
-                    or (terminal_status and original_qty > 0 and executed_qty >= original_qty - qty_tolerance)
+                    (order_status == "FILLED" or terminal_status)
+                    and original_qty > 0
+                    and abs(executed_qty - original_qty) <= qty_tolerance
                 )
+                if order_status == "FILLED" and not leg_fully_executed:
+                    log.warning(
+                        "[TRACKER_TP] %s %s %s FILLED quantity %.12g does not prove full target %.12g",
+                        symbol, direction, leg, executed_qty, original_qty,
+                    )
+
+                # Never clamp an impossible excess close to zero and then
+                # record an inflated realized amount. Keep the prior ledger.
+                total_epsilon = _quantity_epsilon(init_qty)
+                if delta_qty > rem_qty + total_epsilon or realized_qty + delta_qty > init_qty + total_epsilon:
+                    tp_quantity_conflict = True
+                    log.error(
+                        "[TRACKER_TP] %s %s %s cumulative TP qty would exceed owned initial qty; refusing inconsistent increment",
+                        symbol, direction, leg,
+                    )
+                    continue
 
                 if delta_qty <= 0:
                     filled_by_order[order_key] = float(max(previous_qty_decimal, executed_qty_decimal))
@@ -4534,15 +4829,29 @@ def update_active_trades() -> None:
                 trade["tp_fill_ledger_migration_pending"] = True
 
             qty_epsilon = _quantity_epsilon(init_qty)
-            if rem_qty <= qty_epsilon and realized_qty >= init_qty - qty_epsilon:
+            if rem_qty <= qty_epsilon and abs(realized_qty - init_qty) <= qty_epsilon:
                 # Eliminate positive float dust only after aggregate TP fills
                 # account for the full initial quantity within ULP tolerance.
                 rem_qty = 0.0
                 trade["remaining_qty"] = 0.0
-            closed_by_tp = rem_qty <= qty_epsilon and realized_qty >= init_qty - qty_epsilon and realized_qty > 0
+            closed_by_tp = rem_qty <= qty_epsilon and abs(realized_qty - init_qty) <= qty_epsilon and realized_qty > 0
             position_gone = pos_status == "not_found"
 
-            if not position_gone and not closed_by_tp:
+            # TP snapshots must not finalize an active exchange position.
+            # Re-evaluate the ordinary lifecycle next scan (including actual
+            # position and protection) rather than enter close-cleanup mode.
+            if (
+                tp_quantity_conflict or realized_qty > init_qty + qty_epsilon
+                or abs(realized_qty + rem_qty - init_qty) > qty_epsilon
+                or (closed_by_tp and not position_gone)
+            ):
+                detail = "tp_quantity_or_position_evidence_conflict"
+                trade["position_state_alert_pending"] = True
+                trade["position_state_last_error"] = detail
+                _notify_position_state_unknown(symbol, direction, detail, str(event_id))
+                updated_trades[event_id] = trade
+                continue
+            if not position_gone:
                 updated_trades[event_id] = trade
                 continue
 
@@ -4556,6 +4865,17 @@ def update_active_trades() -> None:
 
             sl_exit_price, filled_sl_id = _get_filled_sl_from_trade(symbol, trade)
             manual_exit_price = _safe_float(trade.get("manual_exit_price"), 0.0)
+            if closed_by_tp and (sl_exit_price is not None or manual_exit_price > 0):
+                # The TP ledger already accounts for all owned units. A
+                # separately evidenced SL/manual fill is contradictory, not
+                # another reason to close. Preserve the trade and ownership
+                # until actual closing-order evidence can be reconciled.
+                detail = "tp_full_conflicts_with_other_exit_execution"
+                trade["position_state_alert_pending"] = True
+                trade["position_state_last_error"] = detail
+                _notify_position_state_unknown(symbol, direction, detail, str(event_id))
+                updated_trades[event_id] = trade
+                continue
             if sl_exit_price is None and manual_exit_price <= 0 and not closed_by_tp:
                 manual_price, manual_order_id, manual_qty = _get_filled_manual_exit_from_trade(
                     symbol, trade, rem_qty,

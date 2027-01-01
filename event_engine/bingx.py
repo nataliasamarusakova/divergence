@@ -1361,10 +1361,11 @@ def get_open_orders_snapshot(
             }
         if order_type not in protection_types:
             continue
-        if str(order.get("positionSide") or "").upper() not in {"LONG", "SHORT", "BOTH"}:
+        evidence_error = protection_order_evidence_error(order)
+        if evidence_error:
             return {
                 "status": "error",
-                "error": "openOrders snapshot contains an unidentifiable protection order",
+                "error": f"openOrders snapshot contains an unidentifiable protection order: {evidence_error}",
                 "orders": [], **diag,
             }
 
@@ -1426,6 +1427,26 @@ def _normalize_bingx_order_status(value: Any) -> str:
     }.get(status, status)
 
 
+def _explicit_identity(row: dict, keys: tuple[str, ...]) -> str | None:
+    """Explicit, non-conflicting exchange identity; never invent from request.
+
+    IDs are strings or integers. A JSON float (especially a large order id)
+    cannot guarantee exact identity and a boolean is not an ID.
+    """
+    values: set[str] = set()
+    for key in keys:
+        raw = row.get(key)
+        if raw in (None, ""):
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+            return None
+        value = str(raw).strip()
+        if not value or value == "0":
+            return None
+        values.add(value)
+    return next(iter(values)) if len(values) == 1 else None
+
+
 def _query_order(
     symbol: str, *, order_id: str | int | None = None, client_order_id: str | None = None,
     timeout_sec: float | None = None,
@@ -1473,16 +1494,26 @@ def _query_order(
         return {"status": "error", "error": "order response missing order object", "code": resp.get("code")}
 
     returned_symbol = str(order.get("symbol") or "").strip().upper().replace("_", "-").replace("/", "-")
-    if returned_symbol and returned_symbol != bx:
+    if not returned_symbol:
+        return {"status": "error", "error": "order_response_missing_symbol"}
+    if returned_symbol != bx:
         return {"status": "error", "error": "order_response_symbol_mismatch"}
-    # A triggered child order may carry a different ID but must link to the parent.
-    returned_id = str(order.get("orderId") or order.get("orderID") or "").strip()
-    parent_id = str(order.get("triggerOrderId") or "").strip()
-    if order_id is not None and returned_id and str(order_id) not in (returned_id, parent_id):
+    # Triggered child identity is the actual returned exchange order ID. The
+    # caller's requested parent is only a lookup key, never execution proof.
+    returned_id = _explicit_identity(order, ("orderId", "orderID"))
+    parent_id = _explicit_identity(order, ("triggerOrderId",))
+    if not returned_id:
+        return {"status": "error", "error": "order_response_missing_or_conflicting_id"}
+    if order.get("triggerOrderId") not in (None, "", 0, "0") and not parent_id:
+        return {"status": "error", "error": "order_response_invalid_trigger_id"}
+    if order_id is not None and str(order_id) not in (returned_id, parent_id):
         return {"status": "error", "error": "order_response_id_mismatch"}
-    returned_client = str(order.get("clientOrderId") or order.get("clientOrderID") or "").strip()
-    if client_order_id and returned_client and returned_client.casefold() != str(client_order_id).casefold():
-        return {"status": "error", "error": "order_response_client_id_mismatch"}
+    returned_client = _explicit_identity(order, ("clientOrderId", "clientOrderID"))
+    if client_order_id:
+        if not returned_client:
+            return {"status": "error", "error": "order_response_missing_or_conflicting_client_id"}
+        if returned_client.casefold() != str(client_order_id).casefold():
+            return {"status": "error", "error": "order_response_client_id_mismatch"}
 
     def _first_float(*keys: str) -> float:
         for key in keys:
@@ -1522,14 +1553,16 @@ def _query_order(
 
     return {
         "status": "ok",
-        "order_id": str(order.get("orderId") or order.get("orderID") or order_id or ""),
+        "order_id": returned_id,
+        "requested_order_id": str(order_id) if order_id is not None else "",
+        "trigger_order_id": parent_id or "",
         "order_status": _normalize_bingx_order_status(order.get("status")),
         "exchange_order_status": str(order.get("status", "")).strip().upper(),
         "avg_price": avg_price,
         "trigger_price": trigger_price,
         "executed_qty": executed_qty,
         "orig_qty": orig_qty,
-        "client_order_id": returned_client,
+        "client_order_id": returned_client or "",
         "raw_order": order,
     }
 
@@ -1829,15 +1862,30 @@ def get_fill_history(
         # may reject that filter, and fee currency must be explicit or verified
         # separately from contract metadata.
         normalized_fee_asset = reported_fee_asset or None
+        trade_id = _explicit_identity(row, ("tradeId", "tradeID", "trade_id", "fillId", "fillID", "fill_id", "id"))
+        actual_order_id = _explicit_identity(row, ("orderId", "orderID", "order_id"))
+        fill_symbol = first_text(row, ("symbol", "contract", "instrument"))
+        fill_side = first_text(row, ("side", "tradeSide", "orderSide")).upper()
+        position_side = first_text(row, ("positionSide", "positionSideName", "position_side")).upper()
+        canonical_symbol = fill_symbol.strip().upper().replace("_", "-").replace("/", "-")
+        # Query filters are not evidence. Keep malformed rows visible for the
+        # forensic caller, but explicitly mark them unusable as fill proof.
+        evidence_valid = bool(
+            trade_id and actual_order_id and canonical_symbol == bx
+            and fill_side in {"BUY", "SELL"} and position_side in {"LONG", "SHORT"}
+            and qty is not None and qty > 0 and price is not None and price > 0
+            and fill_ts is not None and fill_ts > 0
+        )
         fills.append({
-            "trade_id": first_text(row, ("tradeId", "tradeID", "trade_id", "fillId", "fillID", "fill_id", "id")),
-            "order_id": first_text(row, ("orderId", "orderID", "order_id")),
-            "symbol": first_text(row, ("symbol", "contract", "instrument")) or bx,
-            "side": first_text(row, ("side", "tradeSide", "orderSide")).upper(),
-            "position_side": first_text(row, ("positionSide", "positionSideName", "position_side")).upper(),
+            "trade_id": trade_id or "",
+            "order_id": actual_order_id or "",
+            "symbol": fill_symbol,
+            "side": fill_side,
+            "position_side": position_side,
             "price": price,
-            "qty": abs(qty) if qty is not None else None,
+            "qty": qty,
             "time": int(fill_ts) if fill_ts is not None else None,
+            "evidence_valid": evidence_valid,
             "realized_pnl": first_number(row, (
                 "realizedPnl", "realizedPNL", "realizedProfit", "realized_profit", "realized_pnl",
             )),
@@ -1894,7 +1942,7 @@ def get_income_history(
     if start_ts <= 0 or end_ts <= start_ts or limit < 1:
         return {"status": "error", "error": "invalid_income_history_range_or_limit", "records": [], "complete": False}
     limit = min(limit, 1000)
-    seen: set[str] = set()
+    seen: dict[str, tuple] = {}
     request_count = 0
     last_shape_diagnostics: dict[str, Any] = {}
     # Bound recursive time-range splitting so a dense account history cannot
@@ -2018,12 +2066,12 @@ def get_income_history(
         timestamp = first_number(("time", "timestamp", "ts", "createTime", "transactTime"))
         if timestamp is not None and 0 < timestamp < 100_000_000_000:
             timestamp *= 1000.0
-        if amount is None or timestamp is None or timestamp <= 0:
+        if amount is None or timestamp is None or timestamp <= 0 or int(timestamp) != timestamp:
             return {"status": "error", "error": "income_history_record_missing_amount_or_time", "records": [], "complete": False}
         record = {
-            "record_id": first_text(("tranId", "transactionId", "transId", "id")),
-            "trade_id": first_text(("tradeId", "tradeID", "trade_id")),
-            "order_id": first_text(("orderId", "orderID", "order_id")),
+            "record_id": _explicit_identity(row, ("tranId", "transactionId", "transId", "id")) or "",
+            "trade_id": _explicit_identity(row, ("tradeId", "tradeID", "trade_id")) or "",
+            "order_id": _explicit_identity(row, ("orderId", "orderID", "order_id")) or "",
             # Do not infer a missing row symbol from the query filter; an unidentifiable
             # ledger row must not be silently attributed to the requested contract.
             "symbol": first_text(("symbol", "contract", "instrument")).upper(),
@@ -2034,12 +2082,32 @@ def get_income_history(
             "info": first_text(("info", "remark", "description")),
             "raw_income": row,
         }
-        identity = record["record_id"] or hashlib.sha256(
-            json.dumps({k: record[k] for k in ("symbol", "income_type", "amount", "asset", "time", "trade_id")}, sort_keys=True).encode()
-        ).hexdigest()
-        if identity in seen:
-            continue
-        seen.add(identity)
+        identity = record["record_id"]
+        if not identity and record["income_type"] != "TRANSFER":
+            return {"status": "error", "error": "income_history_record_missing_identity", "records": [], "complete": False}
+        # Preserve exact amount evidence for duplicate comparison rather than
+        # silently collapsing distinct decimals through binary float rounding.
+        exact_amount = None
+        for key in ("income", "amount", "cashFlow", "cashflow"):
+            try:
+                value = Decimal(str(row.get(key)))
+            except (InvalidOperation, ValueError, TypeError):
+                continue
+            if value.is_finite():
+                exact_amount = value
+                break
+        if exact_amount is None:
+            return {"status": "error", "error": "income_history_record_missing_exact_amount", "records": [], "complete": False}
+        signature = (record["symbol"], record["income_type"], exact_amount,
+                     record["asset"], record["time"], record["trade_id"], record["order_id"])
+        if identity:
+            if identity in seen:
+                if seen[identity] != signature:
+                    return {"status": "error", "error": "income_history_conflicting_duplicate_identity", "records": [], "complete": False}
+                continue
+            seen[identity] = signature
+        # Untied transfers are explicitly not a trade cashflow proof; do not
+        # deduplicate them using a fabricated identity.
         records.append(record)
     records.sort(key=lambda item: (item["time"], item["record_id"]))
     return {
@@ -3457,6 +3525,85 @@ def wait_for_position_fill_directional(symbol: str, direction: str, timeout_sec:
     return {"status": "timeout", "symbol": to_bx_symbol(symbol), "positionSide": str(direction).upper()}
 
 
+_PROTECTION_TYPES = {"TAKE_PROFIT", "TAKE_PROFIT_MARKET", "STOP", "STOP_MARKET"}
+_STOP_TYPES = {"STOP", "STOP_MARKET"}
+
+
+def _protection_positive_value(order: dict, keys: tuple[str, ...]) -> Decimal | None:
+    """Positive, explicitly present alias values; contradictory values are unknown."""
+    values: list[Decimal] = []
+    for key in keys:
+        raw = order.get(key)
+        if raw in (None, ""):
+            continue
+        if isinstance(raw, bool):
+            return None
+        try:
+            value = Decimal(str(raw))
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        if not value.is_finite() or value <= 0:
+            return None
+        values.append(value)
+    if not values or any(value != values[0] for value in values[1:]):
+        return None
+    try:
+        return values[0] if math.isfinite(float(values[0])) and float(values[0]) > 0 else None
+    except (OverflowError, ValueError):
+        return None
+
+
+def protection_order_evidence_error(
+    order: dict, *, expected_symbol: str | None = None, expected_direction: str | None = None,
+) -> str | None:
+    """Validate a raw protective row before ownership/classification.
+
+    This engine remains HEDGE-only. A conditional opening order is not a
+    protective closing order even if its positionSide matches the local trade.
+    STOPs are submitted with MARK_PRICE; the readback must confirm it. Existing
+    TP requests intentionally omit workingType, so only a contradictory/invalid
+    explicit TP field is rejected, not an omitted default.
+    """
+    if not isinstance(order, dict):
+        return "protective_open_order_invalid_object"
+    order_type = str(order.get("type") or "").strip().upper()
+    if order_type not in _PROTECTION_TYPES:
+        return "protective_open_order_invalid_type"
+    symbol = str(order.get("symbol") or "").strip().upper().replace("_", "-").replace("/", "-")
+    if not symbol:
+        return "protective_open_order_missing_symbol"
+    if expected_symbol:
+        target = str(expected_symbol).strip().upper().replace("_", "-").replace("/", "-")
+        try:
+            symbol = canonical_contract_symbol(symbol)
+            target = canonical_contract_symbol(target)
+        except Exception:
+            pass
+        if symbol.replace("-", "") != target.replace("-", ""):
+            return "protective_open_order_symbol_mismatch"
+    if not _explicit_identity(order, ("orderId", "orderID")):
+        return "protective_open_order_missing_or_conflicting_id"
+    position_side = str(order.get("positionSide") or "").strip().upper()
+    if position_side not in {"LONG", "SHORT"}:
+        return "protective_open_order_invalid_hedge_position_side"
+    if expected_direction and position_side != str(expected_direction).strip().upper():
+        return "protective_open_order_position_side_mismatch"
+    expected_side = "SELL" if position_side == "LONG" else "BUY"
+    if str(order.get("side") or "").strip().upper() != expected_side:
+        return "protective_open_order_wrong_or_missing_close_side"
+    if _protection_positive_value(order, ("origQty", "quantity", "qty")) is None:
+        return "protective_open_order_missing_or_invalid_qty"
+    # A limit order price is not proof of the trigger price.
+    if _protection_positive_value(order, ("stopPrice", "triggerPrice")) is None:
+        return "protective_open_order_missing_or_invalid_trigger_price"
+    working_type = str(order.get("workingType") or "").strip().upper()
+    if order_type in _STOP_TYPES and working_type != "MARK_PRICE":
+        return "protective_stop_working_type_not_verified_mark_price"
+    if order_type not in _STOP_TYPES and working_type and working_type not in {"MARK_PRICE", "CONTRACT_PRICE", "INDEX_PRICE"}:
+        return "protective_tp_working_type_invalid"
+    return None
+
+
 def get_open_protection_directional(
     symbol: str,
     direction: str,
@@ -3465,7 +3612,9 @@ def get_open_protection_directional(
     retryable: bool = True,
 ) -> dict:
     bx_symbol = to_bx_symbol(symbol)
-    direction = str(direction).upper()
+    direction = str(direction).strip().upper()
+    if direction not in {"LONG", "SHORT"}:
+        return {"status": "error", "error": "invalid_protection_direction", "tp_orders": [], "sl_orders": []}
     if not bx_symbol:
         return {"status": "error", "error": "contract_not_found", "tp_orders": [], "sl_orders": []}
 
@@ -3476,6 +3625,8 @@ def get_open_protection_directional(
         timeout_sec=timeout_sec,
         retryable=retryable,
     )
+    if not isinstance(resp, dict):
+        return {"status": "error", "error": "malformed_open_orders_response", "tp_orders": [], "sl_orders": []}
     if resp.get("code") not in (0, "0"):
         try:
             code_int = int(resp.get("code"))
@@ -3532,14 +3683,20 @@ def get_open_protection_directional(
                 pass
             if normalized_symbol != bx_symbol:
                 continue
-        position_side = str(order.get("positionSide", "")).upper()
-        if order_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET", "STOP", "STOP_MARKET"} and position_side not in {"LONG", "SHORT", "BOTH"}:
+        position_side = str(order.get("positionSide", "")).strip().upper()
+        if not protective_type:
+            continue
+        if position_side not in {"LONG", "SHORT"}:
             return {
-                "status": "error", "error": "protective openOrders row has missing/invalid positionSide",
+                "status": "error", "error": "protective openOrders row has missing/invalid hedge positionSide",
                 "symbol": bx_symbol, "positionSide": direction, "tp_orders": [], "sl_orders": [],
             }
-        if position_side not in (direction, "BOTH"):
+        if position_side != direction:
             continue
+        evidence_error = protection_order_evidence_error(order, expected_symbol=bx_symbol, expected_direction=direction)
+        if evidence_error:
+            return {"status": "error", "error": evidence_error, "symbol": bx_symbol,
+                    "positionSide": direction, "tp_orders": [], "sl_orders": []}
 
         if order_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
             tp_orders.append(order)
@@ -4011,6 +4168,10 @@ def _protection_order_matches_params(order: dict, params: dict) -> bool:
     """
     if not isinstance(order, dict) or not isinstance(params, dict):
         return False
+    if protection_order_evidence_error(order, expected_symbol=params.get("symbol"), expected_direction=params.get("positionSide")):
+        return False
+    if params.get("workingType") and str(order.get("workingType") or "").upper() != str(params["workingType"]).upper():
+        return False
     if str(order.get("type", "")).upper() != str(params.get("type", "")).upper():
         return False
     if str(order.get("positionSide", "")).upper() != str(params.get("positionSide", "")).upper():
@@ -4026,7 +4187,7 @@ def _protection_order_matches_params(order: dict, params: dict) -> bool:
             return None
 
     expected_qty = _num(params.get("quantity"))
-    actual_qty = _num(order.get("origQty", order.get("quantity")))
+    actual_qty = _num(_protection_positive_value(order, ("origQty", "quantity", "qty")))
     if expected_qty is not None and actual_qty is not None:
         if not _qty_matches_position(actual_qty, expected_qty):
             return False
@@ -4036,7 +4197,7 @@ def _protection_order_matches_params(order: dict, params: dict) -> bool:
     order_type = str(params.get("type", "")).upper()
     if order_type in {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
         expected_stop = _num(params.get("stopPrice"))
-        actual_stop = _num(order.get("stopPrice", order.get("price")))
+        actual_stop = _num(_protection_positive_value(order, ("stopPrice", "triggerPrice")))
         if expected_stop is None or actual_stop is None:
             return False
         if order_type in {"STOP", "STOP_MARKET"}:
@@ -4060,9 +4221,12 @@ def _find_open_order_by_client_id(symbol: str, direction: str, client_order_id: 
     if prot.get("status") != "ok":
         return "unknown", None
     wanted = str(client_order_id).upper()
-    for order in list(prot.get("sl_orders", [])) + list(prot.get("tp_orders", [])):
-        if str(order.get("clientOrderId", "")).upper() == wanted:
-            return "found", order
+    candidates = [order for order in list(prot.get("sl_orders", [])) + list(prot.get("tp_orders", []))
+                  if str(order.get("clientOrderId", "")).upper() == wanted]
+    if len(candidates) > 1:
+        return "unknown", None
+    if len(candidates) == 1:
+        return "found", candidates[0]
     return "absent", None
 
 
@@ -4079,13 +4243,17 @@ def _find_open_order_for_post(symbol: str, direction: str, params: dict, client_
     orders = list(prot.get("sl_orders", [])) + list(prot.get("tp_orders", []))
     if client_order_id:
         wanted = str(client_order_id).upper()
-        for order in orders:
-            if str(order.get("clientOrderId", "")).upper() == wanted:
-                return "found", order
+        candidates = [order for order in orders if str(order.get("clientOrderId", "")).upper() == wanted]
+        if candidates:
+            if len(candidates) != 1 or not _protection_order_matches_params(candidates[0], params):
+                return "unknown", None
+            return "found", candidates[0]
 
-    for order in orders:
-        if _protection_order_matches_params(order, params):
-            return "found", order
+    candidates = [order for order in orders if _protection_order_matches_params(order, params)]
+    if len(candidates) > 1:
+        return "unknown", None
+    if len(candidates) == 1:
+        return "found", candidates[0]
     return "absent", None
 
 
@@ -4117,11 +4285,23 @@ def _post_protection_order_verified(
             order = data.get("order") if isinstance(data, dict) else None
             if not isinstance(order, dict):
                 order = data if isinstance(data, dict) else {}
-            order_id = str(order.get("orderId", "") or "").strip()
-            if not order_id:
+            order_id = _explicit_identity(order, ("orderId", "orderID"))
+            mismatch = False
+            if order.get("symbol") not in (None, "") and request_params.get("symbol"):
+                mismatch = canonical_contract_symbol(order["symbol"]) != canonical_contract_symbol(request_params["symbol"])
+            for field in ("side", "positionSide", "type", "workingType"):
+                if order.get(field) not in (None, "") and request_params.get(field) not in (None, ""):
+                    mismatch |= str(order[field]).strip().upper() != str(request_params[field]).strip().upper()
+            if any(order.get(f) not in (None, "") for f in ("origQty", "quantity", "qty")) and request_params.get("quantity") not in (None, ""):
+                actual_qty = _protection_positive_value(order, ("origQty", "quantity", "qty"))
+                try:
+                    mismatch |= actual_qty is None or not _qty_matches_position(float(actual_qty), float(request_params["quantity"]))
+                except (TypeError, ValueError, OverflowError):
+                    mismatch = True
+            if not order_id or order.get("orderId") in (None, "") or mismatch:
                 return {
                     "code": -1,
-                    "msg": "successful protection response is missing orderId",
+                    "msg": "successful protection response is missing orderId or contains contradictory order evidence",
                     "protection_state_unknown": True,
                     "malformed_success_response": True,
                 }
@@ -5217,7 +5397,10 @@ def _validate_sl_order_for_position(
     except (TypeError, ValueError):
         return False
 
-    if sl_price <= 0 or qty <= 0 or avg_price <= 0:
+    if not all(math.isfinite(value) for value in (sl_price, qty, avg_price)) or sl_price <= 0 or qty <= 0 or avg_price <= 0:
+        return False
+    working_type = str(order.get("workingType") or "").strip().upper()
+    if working_type and working_type != "MARK_PRICE":
         return False
 
     direction = str(direction).upper()
