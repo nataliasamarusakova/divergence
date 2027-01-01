@@ -144,7 +144,10 @@ def test_orphan_live_sl_is_passed_to_repair_instead_of_default_7pct(monkeypatch,
     ]
     open_order_reads = iter([
         {"status": "ok", "sl_orders": [sl], "tp_orders": []},
-        # Fresh position/protection audit before repair.
+        # Pre-repair open-order recheck.
+        {"status": "ok", "sl_orders": [sl], "tp_orders": []},
+        # Fresh stable position/protection audit before repair. The orders
+        # are still incomplete; repaired orders must not appear prematurely.
         {"status": "ok", "sl_orders": [sl], "tp_orders": []},
         # Post-repair verification.
         {"status": "ok", "sl_orders": [repaired_sl], "tp_orders": repaired_tps},

@@ -13,7 +13,7 @@ def test_income(tmp_path, monkeypatch, asset, host, accepted):
     monkeypatch.setattr(b,"get_positions",lambda **kw:[])
     monkeypatch.setattr(b,"to_bx_symbol",lambda s:"UNI-USDT")
     monkeypatch.setattr(b,"_request",lambda *a,**kw:dict(code=0,data=[dict(
-        symbol="UNI-USDT",incomeType="TRADING_FEE",asset=asset,income="-0.012",time=NOW-1)]))
+        tranId="INCOME-FIXTURE-1",symbol="UNI-USDT",incomeType="TRADING_FEE",asset=asset,income="-0.012",time=NOW-1)]))
     (tmp_path/"active_trades.json").write_text("{}")
     (tmp_path/"trades.jsonl").write_text(json.dumps(dict(symbol="UNI",direction="LONG",
         ts=NOW-500,record_type="TRADE_OPEN",event_id="T"))+"\n")

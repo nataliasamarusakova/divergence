@@ -96,11 +96,11 @@ def test_cashflow_fill_evidence_supports_more_than_seven_days_and_paginates(monk
             "fills": [],
         }
         if order_id == "ENTRY" and page_index == 1:
-            base["fills"] = [{"order_id": "ENTRY", "symbol": "BTC-USDT", "time": start + 1000,
+            base["fills"] = [{"order_id": "ENTRY", "symbol": "BTC-USDT", "side": "BUY", "time": start + 1000,
                               "qty": 1, "price": 100, "fee": -0.01, "fee_asset": "USDT",
                               "trade_id": "E1", "position_side": "LONG", "realized_pnl": 0}]
         elif order_id == "EXIT" and page_index == 1:
-            base["fills"] = [{"order_id": "EXIT", "symbol": "BTC-USDT", "time": end - 1000,
+            base["fills"] = [{"order_id": "EXIT", "symbol": "BTC-USDT", "side": "SELL", "time": end - 1000,
                               "qty": 1, "price": 99, "fee": -0.01, "fee_asset": "USDT",
                               "trade_id": "X1", "position_side": "LONG", "realized_pnl": -1}]
         elif order_id == "ENTRY" and page_index == 2:

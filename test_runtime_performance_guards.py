@@ -100,8 +100,8 @@ def test_bingx_account_wide_open_orders_snapshot_requires_identifiable_protectio
     monkeypatch.setattr(bingx, "_request", lambda method, path, params=None, **kwargs: (
         captured.update(method=method, path=path, params=params, kwargs=kwargs)
         or {"code": 0, "data": [
-            {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "orderId": "SL1"},
-            {"symbol": "ETH-USDT", "positionSide": "SHORT", "type": "TAKE_PROFIT_MARKET", "orderId": "TP1"},
+            {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "orderId": "SL1", "side": "SELL", "origQty": "1", "stopPrice": "95", "workingType": "MARK_PRICE"},
+            {"symbol": "ETH-USDT", "positionSide": "SHORT", "type": "TAKE_PROFIT_MARKET", "orderId": "TP1", "side": "BUY", "origQty": "1", "stopPrice": "95"},
             {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "LIMIT", "orderId": "L1"},
         ]}
     ))
@@ -126,10 +126,10 @@ def test_account_snapshot_protection_filter_separates_symbol_side_and_order_type
     import run_once as ro
 
     snapshot = {"status": "ok", "orders": [
-        {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "orderId": "SL-L"},
-        {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET", "orderId": "TP-L"},
-        {"symbol": "BTC-USDT", "positionSide": "SHORT", "type": "STOP_MARKET", "orderId": "SL-S"},
-        {"symbol": "ETH-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "orderId": "SL-ETH"},
+        {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "orderId": "SL-L", "side": "SELL", "origQty": "1", "stopPrice": "95", "workingType": "MARK_PRICE"},
+        {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "TAKE_PROFIT_MARKET", "orderId": "TP-L", "side": "SELL", "origQty": "1", "stopPrice": "105"},
+        {"symbol": "BTC-USDT", "positionSide": "SHORT", "type": "STOP_MARKET", "orderId": "SL-S", "side": "BUY", "origQty": "1", "stopPrice": "105", "workingType": "MARK_PRICE"},
+        {"symbol": "ETH-USDT", "positionSide": "LONG", "type": "STOP_MARKET", "orderId": "SL-ETH", "side": "SELL", "origQty": "1", "stopPrice": "95", "workingType": "MARK_PRICE"},
         {"symbol": "BTC-USDT", "positionSide": "LONG", "type": "LIMIT", "orderId": "LIMIT-L"},
     ]}
 

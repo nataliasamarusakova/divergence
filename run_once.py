@@ -53,6 +53,7 @@ from event_engine.bingx import (
     get_position_mode,
     get_open_protection_directional,
     get_open_orders_snapshot,
+    protection_order_evidence_error,
     ensure_directional_protection,
     cleanup_directional_protection_after_close,
     has_open_position,
@@ -103,6 +104,8 @@ from event_engine.sr_context import (
     evaluate_sr_directional_zone,
     evaluate_sr_room,
     SR_DIRECTIONAL_MAX_DISTANCE_PCT,
+    SR_INTERVAL_MS,
+    SR_MAX_DATA_AGE_MIN,
     SRSymbolUnavailableError,
 )
 from event_engine.telegram import send as send_tg, format_signal
@@ -2474,6 +2477,7 @@ def _should_load_sr_data_failure_counts() -> bool:
     return bool(
         SR_4H_DIRECTIONAL_GATE_ENABLED
         or (AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE != "off")
+        or _vst_short_supply_guard_enabled("SHORT", {"event_timeframe": "1h"})
     )
 
 
@@ -3975,8 +3979,27 @@ def _is_be_or_profit_side_stop(direction: str, avg_price: float, stop_price: flo
     return False
 
 
+def _single_directional_sl_price(orders: Any, direction: str) -> float | None:
+    """Observed genuine directional SL trigger; quantity is repaired separately."""
+    if not isinstance(orders, list) or len(orders) != 1 or not isinstance(orders[0], dict):
+        return None
+    order = orders[0]
+    expected_side = "SELL" if direction == "LONG" else "BUY" if direction == "SHORT" else None
+    if (expected_side is None or str(order.get("type") or "").upper() not in {"STOP", "STOP_MARKET"}
+            or str(order.get("side") or "").upper() != expected_side
+            or str(order.get("positionSide") or "").upper() not in {direction, "BOTH"}):
+        return None
+    price = _safe_float(order.get("stopPrice") or order.get("price"), 0.0)
+    return price if math.isfinite(price) and price > 0 else None
+
+
+def _sl_price_tighter(direction: str, observed: float, planned: float) -> bool:
+    return ((direction == "LONG" and observed > planned) or
+            (direction == "SHORT" and observed < planned))
+
+
 def _protection_from_open_orders_snapshot(snapshot: dict, symbol: str, direction: str) -> dict | None:
-    """Filter an account-wide snapshot with the same symbol/side/type rules as BingX's directional reader."""
+    """Use the raw broker protection-evidence contract, never a weaker snapshot filter."""
     if not isinstance(snapshot, dict) or str(snapshot.get("status", "")).lower() != "ok":
         return None
     orders = snapshot.get("orders")
@@ -3984,26 +4007,34 @@ def _protection_from_open_orders_snapshot(snapshot: dict, symbol: str, direction
         return None
 
     def symbol_key(value: Any) -> str:
-        return str(value or "").strip().upper().replace("/", "").replace("-", "").replace("_", "")
+        return canonical_contract_symbol(value).replace("/", "").replace("-", "").replace("_", "")
 
     target_symbol = symbol_key(symbol)
-    target_direction = str(direction or "").upper()
+    target_direction = str(direction or "").strip().upper()
+    if not target_symbol or target_direction not in {"LONG", "SHORT"}:
+        return None
     sl_orders: list[dict] = []
     tp_orders: list[dict] = []
+    protective_types = {"TAKE_PROFIT", "TAKE_PROFIT_MARKET", "STOP", "STOP_MARKET"}
     for order in orders:
         if not str(order.get("symbol") or "").strip() or not str(order.get("type") or "").strip():
             return None
-        order_type = str(order.get("type", "")).upper()
-        order_side = str(order.get("positionSide", "")).upper()
-        if order_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET", "STOP", "STOP_MARKET"} and order_side not in {"LONG", "SHORT", "BOTH"}:
+        order_type = str(order.get("type", "")).strip().upper()
+        if order_type not in protective_types:
+            continue
+        # Account-wide reader would refuse a malformed protective raw row. Do
+        # not let a cached/mocked snapshot bypass that validation either.
+        if protection_order_evidence_error(order):
             return None
         if symbol_key(order.get("symbol")) != target_symbol:
             continue
-        if order_side not in {target_direction, "BOTH"}:
+        if str(order.get("positionSide", "")).strip().upper() != target_direction:
             continue
+        if protection_order_evidence_error(order, expected_symbol=symbol, expected_direction=target_direction):
+            return None
         if order_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
             tp_orders.append(order)
-        elif order_type in {"STOP", "STOP_MARKET"}:
+        else:
             sl_orders.append(order)
     return {
         "status": "ok", "symbol": symbol, "positionSide": target_direction,
@@ -4347,6 +4378,27 @@ def _stored_tp_profile(trade: dict | None) -> list:
     return []
 
 
+def _local_trade_conflicts_with_empty_position_snapshot(trade):
+    """Distinguish accounted TP quantity from last observed exchange exposure."""
+    if not isinstance(trade, dict) or trade.get("closed"):
+        return False
+    if any(trade.get(flag) for flag in (
+        "entry_order_resolution_pending", "protection_cleanup_only",
+        "close_cleanup_pending", "close_notification_pending", "close_journal_pending",
+    )):
+        return False
+    if (_safe_float(trade.get("current_position_qty"), 0.0) > 1e-12
+            or trade.get("position_state_last_error") in {
+                "tp_quantity_or_position_evidence_conflict",
+                "tp_full_conflicts_with_other_exit_execution",
+            }):
+        return True
+    gone = trade.get("position_gone_confirmation")
+    if isinstance(gone, dict) and str(gone.get("status", "")).upper() == "CONFIRMED":
+        return False
+    return _safe_float(trade.get("remaining_qty"), 0.0) > 1e-12
+
+
 def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -> dict[str, Any]:
     """Reconcile every exchange position and report whether entry is safe.
 
@@ -4423,20 +4475,8 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
     active_trades = _load_active_trades()
     log.info("[RECONCILIATION] Active trade state loaded: %d records.", len(active_trades))
 
-    local_live_trades = []
-    for event_id, trade in active_trades.items():
-        if not isinstance(trade, dict) or trade.get("closed"):
-            continue
-        if any(trade.get(flag) for flag in (
-            "entry_order_resolution_pending", "protection_cleanup_only",
-            "close_cleanup_pending", "close_notification_pending", "close_journal_pending",
-        )):
-            continue
-        gone = trade.get("position_gone_confirmation")
-        if isinstance(gone, dict) and str(gone.get("status", "")).upper() == "CONFIRMED":
-            continue
-        if _safe_float(trade.get("remaining_qty"), 0.0) > 1e-12:
-            local_live_trades.append(str(event_id))
+    local_live_trades = [str(event_id) for event_id, trade in active_trades.items()
+                         if _local_trade_conflicts_with_empty_position_snapshot(trade)]
     if not positions and local_live_trades:
         for retry_index, delay in enumerate((0.5, 1.5), start=1):
             time.sleep(delay)
@@ -4981,6 +5021,32 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
 
         preserved_orphan_sl_price = None
         preserved_live_profit_sl_price = None
+        preserved_tighter_matched_sl_price = None
+        planned_sl_price = (avg_price if be_activated else
+                            avg_price * (1.0 - sl_pct / 100.0) if direction == "LONG" else
+                            avg_price * (1.0 + sl_pct / 100.0))
+        observed_recheck_sl = _single_directional_sl_price(recheck_sl, direction)
+        if observed_recheck_sl is not None:
+            # A visible manually tightened profit stop outside the currently
+            # supported BE band is not evidence that the position is unprotected.
+            # Do not cancel, widen or market-close it just to repair a TP.
+            beyond_be_band = (
+                (direction == "LONG" and observed_recheck_sl > avg_price * 1.003)
+                or (direction == "SHORT" and observed_recheck_sl < avg_price * 0.997)
+            )
+            if beyond_be_band:
+                mark_issue("deferred", "existing_profit_sl_outside_supported_be_band", symbol=bx_symbol, direction=direction)
+                record_action({
+                    "record_type": "PROTECTION_REPAIR_DEFERRED_TIGHTER_SL",
+                    "event_id": (matched_trade or {}).get("event_id"),
+                    "symbol": bx_symbol, "direction": direction,
+                    "observed_sl_price": observed_recheck_sl, "planned_sl_price": planned_sl_price,
+                    "reason": "EXISTING_PROFIT_STOP_OUTSIDE_SUPPORTED_BE_BAND",
+                    "repair_attempted": False, "ts": int(time.time() * 1000),
+                })
+                continue
+            if matched_trade is not None and _sl_price_tighter(direction, observed_recheck_sl, planned_sl_price):
+                preserved_tighter_matched_sl_price = observed_recheck_sl
         if len(recheck_sl) == 1:
             # Preserve an exchange-confirmed BE/profit-lock trigger even when
             # local tracking already exists; quantity repair must not widen it.
@@ -4997,7 +5063,8 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
         desired_repair_sl_price = (
             preserved_live_profit_sl_price
             if preserved_live_profit_sl_price is not None
-            else (avg_price if be_activated else preserved_orphan_sl_price)
+            else (preserved_tighter_matched_sl_price if preserved_tighter_matched_sl_price is not None
+                  else (avg_price if be_activated else preserved_orphan_sl_price))
         )
 
         # The tracker runs immediately before reconciliation, but a TP can fill
@@ -5065,6 +5132,23 @@ def reconcile_all_open_positions(positions_snapshot: list[dict] | None = None) -
         recheck = fresh_live["protection"]
         recheck_sl = list(recheck.get("sl_orders", []))
         recheck_tp = list(recheck.get("tp_orders", []))
+        latest_sl_price = _single_directional_sl_price(recheck_sl, direction)
+        intended_sl_price = desired_repair_sl_price if desired_repair_sl_price is not None else (
+            avg_price * (1.0 - sl_pct / 100.0) if direction == "LONG" else avg_price * (1.0 + sl_pct / 100.0)
+        )
+        if latest_sl_price is not None and _sl_price_tighter(direction, latest_sl_price, intended_sl_price):
+            # Manual/exchange protection changed after our first read. Do not
+            # apply the older, wider repair plan. The next cycle can re-audit.
+            mark_issue("deferred", "existing_tighter_sl_changed_before_repair", symbol=bx_symbol, direction=direction)
+            record_action({
+                "record_type": "PROTECTION_REPAIR_DEFERRED_TIGHTER_SL",
+                "event_id": (matched_trade or {}).get("event_id"),
+                "symbol": bx_symbol, "direction": direction,
+                "observed_sl_price": latest_sl_price, "planned_sl_price": intended_sl_price,
+                "reason": "EXISTING_TIGHTER_STOP_CHANGED_BEFORE_REPAIR",
+                "repair_attempted": False, "ts": int(time.time() * 1000),
+            })
+            continue
         recheck_tracker_probe = _tp_orders_to_tracker(
             recheck_tp, direction=direction, avg_price=avg_price,
             effective_levels=effective_levels if isinstance(effective_levels, list) else None,
@@ -5657,6 +5741,64 @@ def _handle_rollback_followup(
     return "opened_protection_check_required", result_position, result_protection
 
 
+def _vst_short_supply_guard_enabled(direction, setup):
+    """Explicit opt-in; apply to every supported VST alias, never live or existing trades."""
+    return (str(EXECUTION_MODE).strip().lower() in VST_EXECUTION_MODES
+            and os.environ.get("VST_SHORT_1H_SUPPLY_GUARD", "false").strip().lower() == "true"
+            and str(direction).upper() == "SHORT"
+            and str(setup.get("event_timeframe")).strip().lower() == "1h")
+
+
+def _vst_short_supply_guard(direction, setup, room):
+    """Frozen experimental exclusion: nearest SUPPLY is in (1, 3] R."""
+    if not _vst_short_supply_guard_enabled(direction, setup):
+        return False
+    zone = room.get("nearest_supporting_zone")
+    distance = finite_number(room.get("supporting_zone_distance_r"))
+    return (isinstance(zone, dict) and zone.get("zone_type") == "SUPPLY"
+            and distance is not None and 1.0 + 1e-9 < distance <= 3.0 + 1e-9)
+
+
+def _validate_vst_supply_snapshot(snapshot):
+    """Reject missing, stale or malformed production geometry, not a valid empty zone list."""
+    if not isinstance(snapshot, dict) or snapshot.get("timeframe") != "4h":
+        raise ValueError("missing production 4H supply snapshot")
+    latest = finite_number(snapshot.get("latest_closed_timestamp"))
+    now_ms = int(time.time() * 1000)
+    expected = (now_ms // SR_INTERVAL_MS - 1) * SR_INTERVAL_MS
+    if latest != expected or (now_ms - (expected + SR_INTERVAL_MS - 1)) / 60000.0 > SR_MAX_DATA_AGE_MIN:
+        raise ValueError("stale 4H supply snapshot")
+    active = snapshot.get("active_zones")
+    if not isinstance(active, list):
+        raise ValueError("missing explicit active supply/demand geometry")
+    for raw in active:
+        if not isinstance(raw, dict):
+            raise ValueError("invalid active zone")
+        top = finite_number(raw.get("top", raw.get("upper")))
+        bottom = finite_number(raw.get("bottom", raw.get("lower")))
+        center = finite_number(raw.get("center", raw.get("poi")))
+        if (str(raw.get("kind", "")).upper() not in {"H", "L"}
+                or top is None or bottom is None or center is None
+                or not 0 < bottom <= center <= top):
+            raise ValueError("invalid active zone geometry")
+
+
+def _vst_supply_room_at_price(snapshot, setup, direction, event_type, reference):
+    """Use exactly the existing planned-risk and TP-room geometry at current price."""
+    _validate_vst_supply_snapshot(snapshot)
+    reference = finite_number(reference)
+    risk = finite_number(setup.get("risk_pct"))
+    if reference is None or reference <= 0 or risk is None or risk <= 0:
+        raise ValueError("invalid reference/risk for supply guard")
+    preview = dict(setup, entry_reference=reference,
+                   invalidation_price=reference * (1.0 + risk / 100.0))
+    sl_pct, levels = build_tp_levels(preview, direction, event_type=event_type)
+    rr = tuple(float(level.get("pnl_pct", 0) or 0) / max(float(sl_pct), 1e-12)
+               for level in levels)
+    return evaluate_sr_room(snapshot, entry_price=reference, direction=direction,
+                            risk_pct=risk, target_rrs=rr)
+
+
 def execute_new_position(symbol: str, direction: str, price: float, setup: dict, event_id: str, *, pre_entry_position_absent: bool = False) -> dict:
     global _ENTRY_EXECUTION_SAFETY_LATCH_REASON
     direction = str(direction).upper()
@@ -6000,7 +6142,9 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
 
     # TP1-room check. It reuses the 4H snapshot when available; otherwise it
     # fetches the same cached Futures snapshot without using another timeframe.
-    if AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE != "off":
+    supply_guard_enabled = _vst_short_supply_guard_enabled(direction, setup)
+    sr_room_enabled = AJAY_SR_ROOM_ENABLED and AJAY_SR_ROOM_MODE != "off"
+    if sr_room_enabled or supply_guard_enabled:
         # Required production mode fails closed on missing S/R data; shadow or
         # explicitly optional mode can continue without room geometry.
         try:
@@ -6014,7 +6158,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
                 "error": str(exc),
                 "ts": int(pd.Timestamp.utcnow().timestamp() * 1000),
             })
-            if AJAY_SR_REQUIRE_DATA and AJAY_SR_ROOM_MODE == "enforce":
+            if supply_guard_enabled or (AJAY_SR_REQUIRE_DATA and AJAY_SR_ROOM_MODE == "enforce"):
                 return {"status": "SR_SYMBOL_UNAVAILABLE", "mode": EXECUTION_MODE, "order_id": None, "position": {}, "error": str(exc)}
             log.warning("[SR_ROOM] %s %s S/R symbol unavailable; continuing without S/R geometry: %s", direction, symbol, exc)
             sr_snapshot = None
@@ -6026,11 +6170,17 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
                 "error": str(exc),
                 "ts": int(pd.Timestamp.utcnow().timestamp() * 1000),
             })
-            if AJAY_SR_REQUIRE_DATA and AJAY_SR_ROOM_MODE == "enforce":
+            if supply_guard_enabled or (AJAY_SR_REQUIRE_DATA and AJAY_SR_ROOM_MODE == "enforce"):
                 return {"status": "SR_DATA_UNAVAILABLE", "mode": EXECUTION_MODE, "order_id": None, "position": {}, "error": str(exc)}
             log.warning("[SR_ROOM] %s %s S/R data unavailable; continuing without S/R geometry: %s", direction, symbol, exc)
             sr_snapshot = None
 
+        if supply_guard_enabled:
+            try:
+                _validate_vst_supply_snapshot(sr_snapshot)
+            except ValueError:
+                return dict(status="SR_DATA_UNAVAILABLE", mode=EXECUTION_MODE, order_id=None,
+                            position={}, error="VST_SUPPLY_SNAPSHOT_INVALID")
         if sr_snapshot is not None:
             try:
                 sr_setup = dict(setup)
@@ -6061,7 +6211,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
                 setup["sr_context"] = sr_result
                 if sr_result.get("supporting_zone_confirmation"):
                     log.info("[SR_ROOM] %s %s supportive directional-zone confirmation: %s", direction, symbol, sr_result.get("directional_zone_alignment"))
-                if sr_result.get("reject") and AJAY_SR_ROOM_MODE == "enforce":
+                if sr_room_enabled and sr_result.get("reject") and AJAY_SR_ROOM_MODE == "enforce":
                     return {
                         "status": "SR_ROOM_REJECTED",
                         "mode": EXECUTION_MODE,
@@ -6070,7 +6220,12 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
                         "error": str(sr_result.get("reject_reason") or "SR_ROOM_REJECTED"),
                         "sr_room": sr_result,
                     }
-                if sr_result.get("reject") and AJAY_SR_ROOM_MODE == "shadow":
+                if _vst_short_supply_guard(direction, setup, sr_result):
+                    log.info("[VST_SHORT_1H_SUPPLY_GUARD] %s SHORT rejected distance=%.6fR",
+                             symbol, sr_result["supporting_zone_distance_r"])
+                    return dict(status="SR_ROOM_REJECTED", mode=EXECUTION_MODE, order_id=None,
+                                position={}, error="VST_SHORT_1H_SUPPLY_1_TO_3R", sr_room=sr_result)
+                if sr_room_enabled and sr_result.get("reject") and AJAY_SR_ROOM_MODE == "shadow":
                     record_action({
                         "event_id": event_id, "symbol": symbol, "direction": direction,
                         "event_type": event_type_for_risk,
@@ -6079,7 +6234,7 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
                         "ts": int(pd.Timestamp.utcnow().timestamp() * 1000),
                     })
                     log.info("[SR_ROOM_SHADOW] %s %s rejected geometry=%s but NOT blocked", direction, symbol, sr_result.get("room_status"))
-                elif AJAY_SR_ROOM_MODE == "shadow":
+                elif sr_room_enabled and AJAY_SR_ROOM_MODE == "shadow":
                     record_action({
                         "event_id": event_id, "symbol": symbol, "direction": direction,
                         "event_type": event_type_for_risk, "execution_status": "SR_ROOM_CHECKED",
@@ -6173,9 +6328,44 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
             return dict(status="SR_ROOM_REJECTED", mode=EXECUTION_MODE, order_id=None,
                         position={}, error=issue, sr_room=sr_result)
     log.info("[EXECUTION] Opening market position after all pre-order gates: %s %s at ref price %.8g...", direction, symbol, live_reference)
-    token = entry_guard.set(lambda: _trigger_freshness_status(
-        trigger_meta, max_delay_min=MAX_TRIGGER_TO_ORDER_DELAY_MIN, required=REQUIRE_TRIGGER,
-    )[0])
+    supply_final_rejection = {}
+
+    def _final_entry_guard():
+        # This callback is invoked before the initial/retry MARKET request and at
+        # the actual HTTP submission boundary. Re-evaluate only opted-in 1H VST
+        # SHORT, without touching any existing-position close/protection path.
+        trigger_status = _trigger_freshness_status(
+            trigger_meta, max_delay_min=MAX_TRIGGER_TO_ORDER_DELAY_MIN, required=REQUIRE_TRIGGER,
+        )[0]
+        if trigger_status or not supply_guard_enabled:
+            return trigger_status
+        supply_final_rejection.clear()
+        try:
+            snapshot = get_cached_sr_snapshot(symbol)
+            # Read a fresh BingX ticker AFTER the snapshot; validation below
+            # checks a possible new 4H boundary elapsed during the price read.
+            reference = finite_number(_current_close_price(symbol))
+            if reference is None or reference <= 0:
+                raise ValueError("final BingX reference unavailable")
+            room = _vst_supply_room_at_price(snapshot, setup, direction, event_type_for_risk, reference)
+            setup["supply_guard_pre_submit"] = room
+            if _vst_short_supply_guard(direction, setup, room):
+                supply_final_rejection.update(status="SR_ROOM_REJECTED", mode=EXECUTION_MODE, order_id=None,
+                                              position={}, error="VST_SHORT_1H_SUPPLY_1_TO_3R", sr_room=room)
+                log.info("[VST_SHORT_1H_SUPPLY_GUARD] %s SHORT final boundary rejected at %.6fR",
+                         symbol, room["supporting_zone_distance_r"])
+                return "VST_SHORT_1H_SUPPLY_1_TO_3R"
+        except Exception as exc:
+            supply_final_rejection.update(status="SR_DATA_UNAVAILABLE", mode=EXECUTION_MODE, order_id=None,
+                                          position={}, error="VST_SUPPLY_FINAL_DATA_UNAVAILABLE")
+            log.warning("[VST_SHORT_1H_SUPPLY_GUARD] %s final boundary data unavailable: %s", symbol, type(exc).__name__)
+            return "VST_SUPPLY_FINAL_DATA_UNAVAILABLE"
+        # Data reads may consume the trigger's remaining freshness window.
+        return _trigger_freshness_status(
+            trigger_meta, max_delay_min=MAX_TRIGGER_TO_ORDER_DELAY_MIN, required=REQUIRE_TRIGGER,
+        )[0]
+
+    token = entry_guard.set(_final_entry_guard)
     try:
         if tp_preflight is not None:
             opened = open_market(
@@ -6199,6 +6389,9 @@ def execute_new_position(symbol: str, direction: str, price: float, setup: dict,
         entry_guard.reset(token)
 
     if isinstance(opened, dict) and opened.get("local_trigger_status"):
+        if supply_final_rejection and opened["local_trigger_status"] in {
+                "VST_SHORT_1H_SUPPLY_1_TO_3R", "VST_SUPPLY_FINAL_DATA_UNAVAILABLE"}:
+            return supply_final_rejection
         return {"status": opened["local_trigger_status"], "mode": EXECUTION_MODE, "order_id": None,
                 "trigger_age_min": _trigger_age_min(trigger_meta), "error": opened["error"]}
     if not isinstance(opened, dict):
@@ -7015,28 +7208,18 @@ def main() -> None:
         # If the account snapshot is empty while trusted local lifecycle state
         # still records live exposure, do not interpret it as a flat account.
         local_active = _load_active_trades()
-        local_live = []
-        for event_id, trade in local_active.items():
-            if not isinstance(trade, dict) or trade.get("closed"):
-                continue
-            if any(trade.get(flag) for flag in (
-                "entry_order_resolution_pending", "protection_cleanup_only",
-                "close_cleanup_pending", "close_notification_pending", "close_journal_pending",
-            )):
-                continue
-            gone = trade.get("position_gone_confirmation")
-            if isinstance(gone, dict) and str(gone.get("status", "")).upper() == "CONFIRMED":
-                continue
-            if _safe_float(trade.get("remaining_qty"), 0.0) > 1e-12:
-                local_live.append((str(trade.get("symbol") or ""), str(trade.get("direction") or "").upper(), event_id))
-        if not position_rows and local_live and cycle_position_rows is None:
-            for retry_index, delay in enumerate((0.5, 1.5), start=1):
-                time.sleep(delay)
-                retry_rows = get_positions(close_connection=True)
-                if retry_rows:
-                    position_rows = retry_rows
-                    log.warning("[BINGX] Empty account position snapshot recovered on fresh-connection retry %d.", retry_index)
-                    break
+        local_live = [(str(trade.get("symbol") or ""), str(trade.get("direction") or "").upper(), event_id)
+                      for event_id, trade in local_active.items()
+                      if _local_trade_conflicts_with_empty_position_snapshot(trade)]
+        if not position_rows and local_live:
+            if cycle_position_rows is None:
+                for retry_index, delay in enumerate((0.5, 1.5), start=1):
+                    time.sleep(delay)
+                    retry_rows = get_positions(close_connection=True)
+                    if retry_rows:
+                        position_rows = retry_rows
+                        log.warning("[BINGX] Empty account position snapshot recovered on fresh-connection retry %d.", retry_index)
+                        break
             if not position_rows:
                 position_state_unknown = True
                 log.critical(
@@ -8546,7 +8729,7 @@ def main() -> None:
                         terminal_reason = status_now
                     stats["rejected_sr_room"] = stats.get("rejected_sr_room", 0) + 1
                     log.info(
-                        "[SR_ROOM] %s (%s) rejected by opposing-zone room: %s (retryable=%s)",
+                        "[SR_ROOM] %s (%s) rejected by S/R rule: %s (retryable=%s)",
                         symbol, direction, sr_room_reason,
                         _sr_room_rejection_is_retryable(sr_room_reason),
                     )

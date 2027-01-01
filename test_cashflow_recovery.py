@@ -130,12 +130,12 @@ def test_cashflow_recovery_matches_chinese_display_name_to_bingx_fill_and_income
         assert tracker._cashflow_symbol(symbol) == "NIULAI-USDT"
         rows_by_order = {
             "ENTRY-N": [{
-                "trade_id": "FILL-ENTRY", "order_id": "ENTRY-N", "symbol": "NIULAI-USDT",
+                "trade_id": "FILL-ENTRY", "order_id": "ENTRY-N", "symbol": "NIULAI-USDT", "side": "SELL",
                 "position_side": "SHORT", "time": open_ts + 1000, "qty": 1.0,
                 "price": 0.1, "realized_pnl": 0.0, "fee": -0.01, "fee_asset": "USDT",
             }],
             "TP-N": [{
-                "trade_id": "FILL-EXIT", "order_id": "TP-N", "symbol": "NIULAI-USDT",
+                "trade_id": "FILL-EXIT", "order_id": "TP-N", "symbol": "NIULAI-USDT", "side": "BUY",
                 "position_side": "SHORT", "time": close_ts - 1000, "qty": 1.0,
                 "price": 0.09, "realized_pnl": 0.1, "fee": -0.01, "fee_asset": "USDT",
             }],
@@ -227,9 +227,9 @@ def test_cashflow_recovery_uses_actual_income_and_sets_confirmed_net(tmp_path, m
     journal, open_ts, close_ts = _journal_fixture(tmp_path)
     monkeypatch.setattr(tracker, "TRADES_PATH", journal)
     fills = {
-        "ENTRY-1": [{"trade_id": "E-FILL", "order_id": "ENTRY-1", "symbol": "BTC-USDT", "position_side": "LONG",
+        "ENTRY-1": [{"trade_id": "E-FILL", "order_id": "ENTRY-1", "symbol": "BTC-USDT", "side": "BUY", "position_side": "LONG",
                      "time": open_ts + 1000, "qty": 1.0, "price": 100.0, "realized_pnl": 0.0, "fee": -0.04, "fee_asset": "USDT"}],
-        "SL-1": [{"trade_id": "X-FILL", "order_id": "SL-1", "symbol": "BTC-USDT", "position_side": "LONG",
+        "SL-1": [{"trade_id": "X-FILL", "order_id": "SL-1", "symbol": "BTC-USDT", "side": "SELL", "position_side": "LONG",
                   "time": close_ts - 1000, "qty": 1.0, "price": 98.8, "realized_pnl": -1.2, "fee": -0.06, "fee_asset": "USDT"}],
         "TP-1": [],
     }
@@ -369,8 +369,8 @@ def test_filled_stop_uses_actual_fill_history_vwap_and_complete_qty_not_trigger_
     now_ms = int(time.time() * 1000)
     monkeypatch.setattr(tracker, "get_fill_history", lambda *a, **k: {
         "status": "ok", "has_more": False, "fills": [
-            {"order_id": "SL-2", "trade_id": "FILL-1", "position_side": "LONG", "time": now_ms - 1000, "price": 94.0, "qty": 1.0},
-            {"order_id": "SL-2", "trade_id": "FILL-2", "position_side": "LONG", "time": now_ms - 999, "price": 94.5, "qty": 3.0},
+            {"order_id": "SL-2", "symbol": "BTC-USDT", "side": "SELL", "trade_id": "FILL-1", "position_side": "LONG", "time": now_ms - 1000, "price": 94.0, "qty": 1.0},
+            {"order_id": "SL-2", "symbol": "BTC-USDT", "side": "SELL", "trade_id": "FILL-2", "position_side": "LONG", "time": now_ms - 999, "price": 94.5, "qty": 3.0},
         ],
     })
     assert tracker._get_filled_sl_from_trade("BTC", trade) == pytest.approx((94.375, "SL-2"))
@@ -387,7 +387,7 @@ def test_filled_stop_missing_average_recovers_only_from_identified_actual_fills(
     })
     monkeypatch.setattr(tracker, "get_fill_history", lambda *a, **k: {
         "status": "ok", "has_more": False, "fills": [
-            {"order_id": "SL-3", "tradeId": "FILL-3", "positionSide": "SHORT", "time": now_ms - 500, "price": 103.0, "qty": 2.0},
+            {"order_id": "SL-3", "symbol": "BTC-USDT", "side": "BUY", "tradeId": "FILL-3", "positionSide": "SHORT", "time": now_ms - 500, "price": 103.0, "qty": 2.0},
         ],
     })
     assert tracker._get_filled_sl_from_trade("BTC", trade) == (103.0, "SL-3")
@@ -468,8 +468,8 @@ def test_tracker_prices_new_partial_tp_delta_from_incremental_fill_vwap(monkeypa
     })
     monkeypatch.setattr(tr, "get_fill_history", lambda *_a, **_k: {
         "status": "ok", "has_more": False, "fills": [
-            {"order_id": "TP-DELTA", "trade_id": "F-1", "positionSide": "LONG", "side": "SELL", "price": 100.0, "qty": 0.1, "time": now_ms - 2_000},
-            {"order_id": "TP-DELTA", "trade_id": "F-2", "positionSide": "LONG", "side": "SELL", "price": 120.0, "qty": 0.1, "time": now_ms - 1_000},
+            {"order_id": "TP-DELTA", "symbol": "TEST-USDT", "trade_id": "F-1", "positionSide": "LONG", "side": "SELL", "price": 100.0, "qty": 0.1, "time": now_ms - 2_000},
+            {"order_id": "TP-DELTA", "symbol": "TEST-USDT", "trade_id": "F-2", "positionSide": "LONG", "side": "SELL", "price": 120.0, "qty": 0.1, "time": now_ms - 1_000},
         ],
     })
 
@@ -505,7 +505,7 @@ def test_filled_stop_rejects_fill_history_whose_quantity_does_not_match_order(mo
     })
     monkeypatch.setattr(tracker, "get_fill_history", lambda *a, **k: {
         "status": "ok", "has_more": False, "fills": [
-            {"order_id": "SL-SHORT-FILL", "trade_id": "FILL-ONLY-1", "positionSide": "LONG", "time": now_ms - 500, "price": 94.0, "qty": 1.0},
+            {"order_id": "SL-SHORT-FILL", "symbol": "BTC-USDT", "side": "SELL", "trade_id": "FILL-ONLY-1", "positionSide": "LONG", "time": now_ms - 500, "price": 94.0, "qty": 1.0},
         ],
     })
     assert tracker._get_filled_sl_from_trade("BTC", trade) == (None, None)
@@ -824,9 +824,9 @@ def test_tp_fill_history_recovers_exact_vwap_when_order_avg_price_is_missing(mon
         return {
             "status": "ok", "has_more": False,
             "fills": [
-                {"order_id": "TP-42", "trade_id": "F-1", "position_side": "SHORT",
+                {"order_id": "TP-42", "symbol": "APT-USDT", "side": "BUY", "trade_id": "F-1", "position_side": "SHORT",
                  "price": 0.35, "qty": 2.0, "time": now_ms - 1000},
-                {"order_id": "TP-42", "trade_id": "F-2", "position_side": "SHORT",
+                {"order_id": "TP-42", "symbol": "APT-USDT", "side": "BUY", "trade_id": "F-2", "position_side": "SHORT",
                  "price": 0.34, "qty": 3.0, "time": now_ms - 500},
             ],
         }
@@ -850,7 +850,7 @@ def test_tp_fill_history_refuses_incomplete_or_wrong_quantity_evidence(monkeypat
     monkeypatch.setattr(tracker, "get_fill_history", lambda *a, **k: {
         "status": "ok", "has_more": False,
         "fills": [{
-            "order_id": "TP-42", "trade_id": "F-1", "position_side": "SHORT",
+            "order_id": "TP-42", "symbol": "APT-USDT", "side": "BUY", "trade_id": "F-1", "position_side": "SHORT",
             "price": 0.35, "qty": 4.0, "time": now_ms - 1000,
         }],
     })

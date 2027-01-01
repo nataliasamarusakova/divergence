@@ -329,8 +329,8 @@ def test_run_once_protection_snapshot_normalizes_underscore_symbols():
         "status": "ok",
         "orders": [{
             "symbol": "TEST_USDT", "type": "STOP_MARKET",
-            "positionSide": "LONG", "orderId": "SL1",
-            "stopPrice": "95", "origQty": "2",
+            "positionSide": "LONG", "orderId": "SL1", "side": "SELL",
+            "stopPrice": "95", "origQty": "2", "workingType": "MARK_PRICE",
         }],
     }
     result = ro._protection_from_open_orders_snapshot(snapshot, "TEST-USDT", "LONG")

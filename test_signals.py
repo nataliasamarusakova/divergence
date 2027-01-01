@@ -2594,11 +2594,11 @@ def test_reconciliation_registers_orphan_position_with_complete_protection(monke
 
     registrations = []
     position = {"symbol": "TEST-USDT", "positionSide": "LONG", "positionAmt": "1.0", "avgPrice": "100.0", "entryPrice": "100.0"}
-    sl = {"orderId": "SL1", "clientOrderId": "EVTSLABC", "type": "STOP_MARKET", "stopPrice": "95.0", "origQty": "1.0", "symbol": "TEST-USDT", "positionSide": "LONG"}
+    sl = {"orderId": "SL1", "clientOrderId": "EVTSLABC", "type": "STOP_MARKET", "side": "SELL", "workingType": "MARK_PRICE", "stopPrice": "95.0", "origQty": "1.0", "symbol": "TEST-USDT", "positionSide": "LONG"}
     tps = [
-        {"orderId": "TP1", "clientOrderId": "EVTTP1ABC", "type": "TAKE_PROFIT_MARKET", "stopPrice": "101.0", "origQty": "0.3", "symbol": "TEST-USDT", "positionSide": "LONG"},
-        {"orderId": "TP2", "clientOrderId": "EVTTP2ABC", "type": "TAKE_PROFIT_MARKET", "stopPrice": "102.0", "origQty": "0.35", "symbol": "TEST-USDT", "positionSide": "LONG"},
-        {"orderId": "TP3", "clientOrderId": "EVTTP3ABC", "type": "TAKE_PROFIT_MARKET", "stopPrice": "103.0", "origQty": "0.35", "symbol": "TEST-USDT", "positionSide": "LONG"},
+        {"orderId": "TP1", "clientOrderId": "EVTTP1ABC", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101.0", "origQty": "0.3", "symbol": "TEST-USDT", "positionSide": "LONG"},
+        {"orderId": "TP2", "clientOrderId": "EVTTP2ABC", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "102.0", "origQty": "0.35", "symbol": "TEST-USDT", "positionSide": "LONG"},
+        {"orderId": "TP3", "clientOrderId": "EVTTP3ABC", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "103.0", "origQty": "0.35", "symbol": "TEST-USDT", "positionSide": "LONG"},
     ]
 
     monkeypatch.setattr(ro, "get_positions", lambda **kwargs: [position])

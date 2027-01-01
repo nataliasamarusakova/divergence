@@ -81,5 +81,5 @@ def test_query_identity(monkeypatch,code,sym,oid,parent,expected):
 @pytest.mark.parametrize("client,expected",[("xyz","error"),("abc","ok")])
 def test_client_lookup(monkeypatch,client,expected):
     monkeypatch.setattr(bx,"to_bx_symbol",lambda _: "BTC-USDT")
-    monkeypatch.setattr(bx,"_request",Mock(return_value=dict(code=0,data=dict(clientOrderID=client))))
+    monkeypatch.setattr(bx,"_request",Mock(return_value=dict(code=0,data=dict(clientOrderID=client,orderId="O-CLIENT",symbol="BTC-USDT",status="NEW"))))
     assert bx.get_order_by_client_order_id("BTC","ABC")["status"]==expected

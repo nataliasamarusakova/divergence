@@ -1422,7 +1422,7 @@ def test_query_order_keeps_missing_executed_qty_unknown(monkeypatch):
     monkeypatch.setattr(bx, "to_bx_symbol", lambda _symbol: "TEST-USDT")
     monkeypatch.setattr(bx, "_request", lambda *_a, **_k: {
         "code": 0,
-        "data": {"order": {"orderId": "OID-MISSING-QTY", "status": "CANCELED"}},
+        "data": {"order": {"orderId": "OID-MISSING-QTY", "symbol": "TEST-USDT", "status": "CANCELED"}},
     })
 
     result = bx._query_order("TEST", order_id="OID-MISSING-QTY")
@@ -1474,7 +1474,7 @@ def test_bingx_rest_order_statuses_are_normalized_at_query_boundary(monkeypatch)
         ("FAILED", "REJECTED"),
     ):
         monkeypatch.setattr(bx, "_request", lambda *_a, _raw=raw, **_k: {
-            "code": 0, "data": {"order": {"orderId": "OID-1", "status": _raw, "executedQty": "0.1", "avgPrice": "100"}},
+            "code": 0, "data": {"order": {"orderId": "OID-1", "symbol": "TEST-USDT", "status": _raw, "executedQty": "0.1", "avgPrice": "100"}},
         })
         result = bx.get_order("TEST", "OID-1")
         assert result["order_status"] == expected
@@ -2158,7 +2158,7 @@ def test_get_order_accepts_explicit_read_timeout(monkeypatch):
 
     def fake_request(method, path, params, signed=True, **kwargs):
         captured.update({"method": method, "path": path, "params": params, "signed": signed, **kwargs})
-        return {"code": 0, "data": {"order": {"orderId": "OID-TIMEOUT", "status": "NEW"}}}
+        return {"code": 0, "data": {"order": {"orderId": "OID-TIMEOUT", "symbol": "TEST-USDT", "status": "NEW"}}}
 
     monkeypatch.setattr(bx, "_request", fake_request)
     out = bx.get_order("TEST", "OID-TIMEOUT", timeout_sec=1.5)
@@ -2180,7 +2180,7 @@ def test_get_order_by_client_order_id_queries_exchange_with_client_id(monkeypatc
             "code": 0,
             "data": {
                 "order": {
-                    "orderId": "OID9", "status": "FILLED", "avgPrice": "99.5",
+                    "orderId": "OID9", "symbol": "TEST-USDT", "status": "FILLED", "avgPrice": "99.5",
                     "executedQty": "1.25", "origQty": "1.25",
                     "clientOrderId": "evtcid9",
                 }
@@ -2870,7 +2870,7 @@ def test_query_order_uses_trigger_execution_quantity_fallback(monkeypatch):
     monkeypatch.setattr(bx, "_request", lambda *args, **kwargs: {
         "code": 0,
         "data": {"order": {
-            "orderId": "TPX", "status": "FILLED", "avgPrice": "101.25",
+            "orderId": "TPX", "symbol": "TEST-USDT", "status": "FILLED", "avgPrice": "101.25",
             "executedQty": "0", "cumQty": "0", "stopExecutedQty": "0.5", "origQty": "0.5",
             "clientOrderId": "EVTTP1X",
         }}
